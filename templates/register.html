@@ -10,38 +10,14 @@
   <main class="auth-card">
     <p class="eyebrow">New account</p>
     <h1>Create account</h1>
-    <p class="lede">Choose an account type to get started.</p>
+    <p class="lede">Create a student account. An administrator must approve it before you can sign in.</p>
     {% if error %}
       <p class="banner error">{{ error }}</p>
     {% endif %}
     <form method="post">
-      <label>
-        Account type
-        <select id="role" name="role" required>
-          <option value="admin">Admin</option>
-          <option value="student">Student</option>
-        </select>
-      </label>
-      <div id="admin-fields">
-        <label>
-          Username
-          <input type="text" name="username" autocomplete="username" />
-        </label>
-      </div>
-      <div id="student-fields" class="hidden">
-        <label>
-          Student ID
-          <input type="text" name="student_id" autocomplete="username" />
-        </label>
-        <label>
-          Full name
-          <input type="text" name="full_name" autocomplete="name" />
-        </label>
-        <label>
-          Course <span class="meta">(optional)</span>
-          <input type="text" name="course" />
-        </label>
-      </div>
+      <label>Student ID <input type="text" name="student_id" autocomplete="username" required /></label>
+      <label>Full name <input type="text" name="full_name" autocomplete="name" required /></label>
+      <label>Course <span class="meta">(optional)</span><input type="text" name="course" /></label>
       <label>
         Password
         <input type="password" name="password" minlength="8" autocomplete="new-password" required />
@@ -50,24 +26,5 @@
     </form>
     <p class="hint"><a href="{{ url_for('login') }}">Back to log in</a></p>
   </main>
-  <script>
-    const roleSelect = document.getElementById("role");
-    const adminFields = document.getElementById("admin-fields");
-    const studentFields = document.getElementById("student-fields");
-    const adminUsername = adminFields.querySelector("input");
-    const studentInputs = studentFields.querySelectorAll("input");
-
-    function updateAccountFields() {
-      const isStudent = roleSelect.value === "student";
-      adminFields.classList.toggle("hidden", isStudent);
-      studentFields.classList.toggle("hidden", !isStudent);
-      adminUsername.required = !isStudent;
-      studentInputs[0].required = isStudent;
-      studentInputs[1].required = isStudent;
-    }
-
-    roleSelect.addEventListener("change", updateAccountFields);
-    updateAccountFields();
-  </script>
 </body>
 </html>

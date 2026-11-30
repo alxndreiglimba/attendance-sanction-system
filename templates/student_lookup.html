@@ -10,21 +10,22 @@
   <main class="auth-card wide">
     <p class="eyebrow">Student</p>
     <h1>Check your attendance</h1>
-    <p class="lede">Enter your student ID to see events, absences, and any sanction amount set by the owner.</p>
+    <p class="lede">{% if is_student %}Your events, absences, and any sanction amount set by the owner.{% else %}Search a student's events, absences, and sanctions.{% endif %}</p>
     <form id="lookup-form">
       <label>
         Student ID
-        <input id="lookup-id" value="{{ student_id }}" required placeholder="2024-001" {% if student_id %}readonly{% endif %} />
+        <input id="lookup-id" value="{{ student_id }}" required placeholder="2024-001" {% if is_student %}readonly{% endif %} />
       </label>
       <button type="submit">Look up</button>
     </form>
     <p id="lookup-error" class="banner error hidden"></p>
     <div id="lookup-result" class="hidden"></div>
     <p class="hint">
-      {% if student_id %}
+      {% if is_student %}
+        <a href="{{ url_for('profile') }}">My profile</a> ·
         <a href="{{ url_for('logout') }}">Log out</a>
       {% else %}
-        <a href="{{ url_for('login') }}">Log in</a>
+        <a href="{{ url_for('dashboard') }}">Back to dashboard</a>
       {% endif %}
     </p>
   </main>
@@ -45,17 +46,33 @@
         errorEl.classList.remove("hidden");
         return;
       }
-      const rows = data.records.length
-        ? data.records.map((row) => {
-            const sanction = row.attendance_status === "absent"
-              ? (row.sanction_status === "paid"
-                ? "Sanction paid (" + Number(row.amount).toFixed(2) + ")"
-                : (row.amount > 0 ? "Pay " + Number(row.amount).toFixed(2) : "Amount not set yet"))
-              : "No sanction";
-            return `<li><strong>${row.title}</strong> · ${row.event_date}<br>${row.attendance_status} · ${sanction}</li>`;
-          }).join("")
-        : "<li>No attendance records yet.</li>";
-      resultEl.innerHTML = `<h2>${data.student.full_name}</h2><p class="lede">${data.student.student_id} · ${data.student.course || "No course listed"}</p><ul class="plain">${rows}</ul>`;
+      resultEl.replaceChildren();
+      const heading = document.createElement("h2");
+      heading.textContent = data.student.full_name;
+      const studentMeta = document.createElement("p");
+      studentMeta.className = "lede";
+      studentMeta.textContent = `${data.student.student_id} · ${data.student.course || "No course listed"}`;
+      const list = document.createElement("ul");
+      list.className = "plain";
+      if (data.records.length) {
+        data.records.forEach((row) => {
+          const sanction = row.attendance_status === "absent"
+            ? (row.sanction_status === "paid"
+              ? "Sanction paid (" + Number(row.amount).toFixed(2) + ")"
+              : (row.amount > 0 ? "Pay " + Number(row.amount).toFixed(2) : "Amount not set yet"))
+            : "No sanction";
+          const item = document.createElement("li");
+          const eventName = document.createElement("strong");
+          eventName.textContent = row.title;
+          item.append(eventName, ` · ${row.event_date}`, document.createElement("br"), `${row.attendance_status} · ${sanction}`);
+          list.append(item);
+        });
+      } else {
+        const item = document.createElement("li");
+        item.textContent = "No attendance records yet.";
+        list.append(item);
+      }
+      resultEl.append(heading, studentMeta, list);
       resultEl.classList.remove("hidden");
     }
 

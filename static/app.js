@@ -1,10 +1,17 @@
 const toast = document.getElementById("toast");
 let currentAttendanceEventId = null;
+let currentAccountPage = 1;
 
 function showToast(message) {
   toast.textContent = message;
   toast.classList.remove("hidden");
   setTimeout(() => toast.classList.add("hidden"), 2200);
+}
+
+function escapeHtml(value) {
+  const element = document.createElement("span");
+  element.textContent = value == null ? "" : String(value);
+  return element.innerHTML;
 }
 
 async function api(url, options = {}) {
@@ -29,6 +36,9 @@ document.querySelectorAll(".tabs button").forEach((button) => {
       Promise.all([loadEvents(), loadStats()])
         .then(() => loadStudents())
         .catch((error) => showToast(error.message));
+    }
+    if (button.dataset.tab === "accounts") {
+      loadAccounts().catch((error) => showToast(error.message));
     }
   });
 });
@@ -69,6 +79,68 @@ async function loadStudents(eventId = document.getElementById("roster-event-sele
       : "<p class='lede'>No students yet. Import a student list to add students to the roster.</p>";
 }
 
+async function loadAccounts(page = currentAccountPage) {
+  const list = document.getElementById("account-list");
+  if (!list) return;
+  const query = document.getElementById("account-search").value.trim();
+  const role = document.getElementById("account-role-filter").value;
+  const params = new URLSearchParams();
+  if (query) params.set("q", query);
+  if (role) params.set("role", role);
+  params.set("page", String(page));
+  const result = await api(`/api/accounts?${params.toString()}`);
+  currentAccountPage = result.page;
+  const accounts = result.accounts;
+  list.innerHTML = accounts.length
+    ? accounts.map((account) => `
+        <article class="item account-item" data-account-row="${account.id}">
+          <div class="account-row">
+            <label>Username / student ID
+              <input data-account-username value="${escapeHtml(account.username)}" />
+            </label>
+            <label>Full name
+              <input data-account-name value="${escapeHtml(account.full_name)}" />
+            </label>
+            <label>Program / course
+              <input data-account-course value="${escapeHtml(account.course)}" />
+            </label>
+            <label>Role
+              <select data-account-role>
+                ${["admin", "officer", "adviser", "student"].map((roleName) =>
+                  `<option value="${roleName}" ${account.role === roleName ? "selected" : ""}>${roleName[0].toUpperCase()}${roleName.slice(1)}</option>`
+                ).join("")}
+              </select>
+            </label>
+          </div>
+          <p class="meta">${account.is_active ? "Active" : "Pending approval"} · Created ${escapeHtml(account.created_at)}</p>
+          <div class="actions">
+            <button type="button" class="small" data-account-save="${account.id}">Save changes</button>
+            <button type="button" class="ghost small" data-account-activation="${account.id}" data-active="${account.is_active ? "false" : "true"}">${account.is_active ? "Deactivate" : "Approve / activate"}</button>
+            <button type="button" class="ghost small danger" data-account-delete="${account.id}">Delete account</button>
+          </div>
+        </article>
+      `).join("")
+    : "<p class='lede'>No accounts match your search.</p>";
+  const pagination = document.getElementById("account-pagination");
+  pagination.replaceChildren();
+  const pageInfo = document.createElement("span");
+  pageInfo.className = "meta";
+  pageInfo.textContent = `${result.total} account${result.total === 1 ? "" : "s"} · Page ${result.page} of ${result.pages}`;
+  const previous = document.createElement("button");
+  previous.type = "button";
+  previous.className = "ghost small";
+  previous.textContent = "Previous";
+  previous.disabled = result.page <= 1;
+  previous.dataset.accountPage = String(result.page - 1);
+  const next = document.createElement("button");
+  next.type = "button";
+  next.className = "ghost small";
+  next.textContent = "Next";
+  next.disabled = result.page >= result.pages;
+  next.dataset.accountPage = String(result.page + 1);
+  pagination.append(pageInfo, previous, next);
+}
+
 function updateRosterEventOptions(events) {
   const select = document.getElementById("roster-event-select");
   const selectedEventId = select.value;
@@ -86,6 +158,34 @@ function updateRosterEventOptions(events) {
 document.getElementById("roster-event-select").addEventListener("change", (event) => {
   loadStudents(event.currentTarget.value).catch((error) => showToast(error.message));
 });
+
+const accountSearch = document.getElementById("account-search");
+if (accountSearch) {
+  accountSearch.addEventListener("input", () => {
+    loadAccounts(1).catch((error) => showToast(error.message));
+  });
+  document.getElementById("account-role-filter").addEventListener("change", () => {
+    loadAccounts(1).catch((error) => showToast(error.message));
+  });
+  document.getElementById("refresh-accounts").addEventListener("click", () => {
+    loadAccounts().catch((error) => showToast(error.message));
+  });
+  document.getElementById("account-create-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    try {
+      await api("/api/accounts", {
+        method: "POST",
+        body: JSON.stringify(Object.fromEntries(new FormData(form))),
+      });
+      form.reset();
+      showToast("Account created and activated");
+      await loadAccounts();
+    } catch (error) {
+      showToast(error.message);
+    }
+  });
+}
 
 document.getElementById("student-import-form").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -214,6 +314,36 @@ document.body.addEventListener("click", async (event) => {
     }
     if (target.dataset.openEvent) {
       await openAttendance(target.dataset.openEvent);
+    }
+    if (target.dataset.accountSave) {
+      const row = target.closest("[data-account-row]");
+      await api(`/api/accounts/${target.dataset.accountSave}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          username: row.querySelector("[data-account-username]").value,
+          full_name: row.querySelector("[data-account-name]").value,
+          course: row.querySelector("[data-account-course]").value,
+          role: row.querySelector("[data-account-role]").value,
+        }),
+      });
+      showToast("Account updated");
+      await loadAccounts();
+    }
+    if (target.dataset.accountActivation) {
+      await api(`/api/accounts/${target.dataset.accountActivation}/activation`, {
+        method: "POST",
+        body: JSON.stringify({ is_active: target.dataset.active === "true" }),
+      });
+      showToast(target.dataset.active === "true" ? "Account approved" : "Account deactivated");
+      await loadAccounts();
+    }
+    if (target.dataset.accountDelete) {
+      await api(`/api/accounts/${target.dataset.accountDelete}`, { method: "DELETE" });
+      showToast("Account deleted");
+      await loadAccounts();
+    }
+    if (target.dataset.accountPage) {
+      await loadAccounts(Number(target.dataset.accountPage));
     }
     if (target.id === "close-attendance") {
       document.getElementById("attendance-box").classList.add("hidden");

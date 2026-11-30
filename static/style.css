@@ -122,6 +122,8 @@ label {
   margin-bottom: 0.85rem;
   font-size: 0.92rem;
 }
+.checkbox-label { display: flex; align-items: center; gap: 0.5rem; }
+.checkbox-label input { width: auto; margin: 0; }
 
 input, textarea, button, select {
   font: inherit;
@@ -136,6 +138,25 @@ input, textarea, select {
   border-radius: 10px;
   background: #fff;
 }
+
+.password-field { margin-bottom: 0.85rem; }
+.password-field label { margin-bottom: 0; }
+
+.password-control {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.35rem;
+}
+
+.password-control input {
+  flex: 1;
+  min-width: 0;
+  width: auto;
+  margin-top: 0;
+}
+
+.password-control button { flex: none; }
 
 button {
   background: var(--accent);
@@ -198,6 +219,15 @@ button.import-button { padding: 0.25rem 0.55rem; }
 .actions { display: flex; gap: 0.4rem; flex-wrap: wrap; margin-top: 0.55rem; }
 .amount-row { display: flex; gap: 0.4rem; margin-top: 0.55rem; }
 .amount-row input { width: 110px; margin: 0; }
+.account-filters, .account-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  align-items: end;
+  gap: 0.6rem;
+}
+.account-row label { margin: 0; }
+.account-filters { margin-bottom: 0.8rem; }
+.account-filters button { margin-bottom: 0.85rem; }
 
 .banner.error {
   background: #f8e4df;

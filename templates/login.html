@@ -19,14 +19,32 @@
         Username
         <input type="text" name="username" required autofocus />
       </label>
-      <label>
-        Password
-        <input type="password" name="password" required />
+      <div class="password-field">
+        <label for="login-password">Password</label>
+        <div class="password-control">
+          <input id="login-password" type="password" name="password" autocomplete="current-password" required />
+          <button id="toggle-login-password" class="ghost small" type="button" aria-controls="login-password" aria-pressed="false">Show</button>
+        </div>
+      </div>
+      <label class="checkbox-label">
+        <input type="checkbox" name="remember_me" />
+        Remember me for 30 days
       </label>
       <button type="submit">Log in</button>
     </form>
-    <p class="hint"><a href="{{ url_for('register') }}">Create account</a></p>
-    <p class="hint"><a href="{{ url_for('student_lookup_page') }}">Student lookup</a> — check attendance without signing in.</p>
+    <p class="hint"><a href="{{ url_for('register') }}">Request a student account</a></p>
+    <p class="hint">New student accounts need administrator approval before sign-in.</p>
   </main>
+  <script>
+    const passwordInput = document.getElementById("login-password");
+    const passwordToggle = document.getElementById("toggle-login-password");
+
+    passwordToggle.addEventListener("click", () => {
+      const shouldShow = passwordInput.type === "password";
+      passwordInput.type = shouldShow ? "text" : "password";
+      passwordToggle.textContent = shouldShow ? "Hide" : "Show";
+      passwordToggle.setAttribute("aria-pressed", String(shouldShow));
+    });
+  </script>
 </body>
 </html>

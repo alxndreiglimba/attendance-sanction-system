@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Adviser dashboard · Event Attendance</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}" />
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <p class="eyebrow">Adviser dashboard</p>
+      <h1>Attendance overview</h1>
+    </div>
+    <div class="topbar-actions">
+      <span>Signed in as {{ username }} · Adviser</span>
+      <a class="ghost" href="{{ url_for('profile') }}">My profile</a>
+      <a class="ghost" href="{{ url_for('logout') }}">Sign out</a>
+    </div>
+  </header>
+  <main class="panel">
+    <section class="card">
+      <h2>Events</h2>
+      <p class="lede">View attendance records. Advisers cannot change attendance.</p>
+      <div id="adviser-event-list" class="list"></div>
+    </section>
+    <section id="adviser-attendance" class="card hidden">
+      <div class="row-between">
+        <h2 id="adviser-event-title"></h2>
+        <button type="button" class="ghost small" id="close-adviser-attendance">Close</button>
+      </div>
+      <p id="adviser-event-meta" class="meta"></p>
+      <div id="adviser-attendance-list" class="list"></div>
+    </section>
+  </main>
+  <p id="toast" class="toast hidden"></p>
+  <script>
+    const toast = document.getElementById("toast");
+    const eventsEl = document.getElementById("adviser-event-list");
+    const attendanceBox = document.getElementById("adviser-attendance");
+
+    function escapeHtml(value) {
+      const element = document.createElement("span");
+      element.textContent = value == null ? "" : String(value);
+      return element.innerHTML;
+    }
+
+    async function api(url) {
+      const response = await fetch(url);
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || "Request failed");
+      return data;
+    }
+
+    async function showAttendance(eventId) {
+      const data = await api(`/api/events/${eventId}/attendance`);
+      document.getElementById("adviser-event-title").textContent = data.event.title;
+      document.getElementById("adviser-event-meta").textContent =
+        `${data.event.event_date} · ${data.students.length} students`;
+      const list = document.getElementById("adviser-attendance-list");
+      list.innerHTML = data.students.length
+        ? data.students.map((student) => `
+            <article class="item">
+              <h3>${escapeHtml(student.full_name)} ${student.attendance_status ? `<span class="pill ${escapeHtml(student.attendance_status)}">${escapeHtml(student.attendance_status)}</span>` : ""}</h3>
+              <p class="meta">${escapeHtml(student.student_id)} · ${escapeHtml(student.course || "No course")}${student.marked_at ? ` · ${escapeHtml(student.marked_at)}` : ""}</p>
+            </article>
+          `).join("")
+        : "<p class='lede'>No students are in the roster.</p>";
+      attendanceBox.classList.remove("hidden");
+      attendanceBox.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+
+    eventsEl.addEventListener("click", async (event) => {
+      const button = event.target instanceof Element ? event.target.closest("[data-event]") : null;
+      if (!button) return;
+      try {
+        await showAttendance(button.dataset.event);
+      } catch (error) {
+        toast.textContent = error.message;
+        toast.classList.remove("hidden");
+      }
+    });
+
+    document.getElementById("close-adviser-attendance").addEventListener("click", () => {
+      attendanceBox.classList.add("hidden");
+    });
+
+    api("/api/events").then((events) => {
+      eventsEl.innerHTML = events.length
+        ? events.map((item) => `
+            <article class="item">
+              <h3>${escapeHtml(item.title)}</h3>
+              <p class="meta">${escapeHtml(item.event_date)} · ${escapeHtml(item.location || "No location")} · Present ${Number(item.present_count) || 0} · Absent ${Number(item.absent_count) || 0}</p>
+              <button type="button" class="small" data-event="${Number(item.id)}">View attendance</button>
+            </article>
+          `).join("")
+        : "<p class='lede'>No events yet.</p>";
+    }).catch((error) => {
+      toast.textContent = error.message;
+      toast.classList.remove("hidden");
+    });
+  </script>
+</body>
+</html>

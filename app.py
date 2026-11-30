@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 from functools import wraps
 from pathlib import Path
 import re
@@ -9,7 +9,7 @@ from mysql.connector import Error
 from openpyxl import load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
 
-from flask import Flask, g, jsonify, redirect, render_template, request, session, url_for
+from flask import Flask, abort, g, jsonify, redirect, render_template, request, session, url_for
 from werkzeug.security import check_password_hash, generate_password_hash
 
 APP_DIR = Path(__file__).resolve().parent
@@ -19,6 +19,7 @@ DEFAULT_OWNER_PASSWORD = "galimba@123"
 app = Flask(__name__)
 app.config["SECRET_KEY"] = "change-this-secret-key-before-sharing-publicly"
 app.config["MAX_CONTENT_LENGTH"] = 10 * 1024 * 1024
+app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(days=30)
 
 # MySQL Database Configuration for Laragon
 DB_HOST = "127.0.0.1"
@@ -74,7 +75,8 @@ def init_db():
             full_name VARCHAR(255) NOT NULL DEFAULT '',
             course VARCHAR(255) NOT NULL DEFAULT '',
             password_hash VARCHAR(255) NOT NULL,
-            role VARCHAR(50) NOT NULL CHECK(role IN ('admin', 'student')) DEFAULT 'student',
+            role VARCHAR(50) NOT NULL CHECK(role IN ('admin', 'officer', 'adviser', 'student')) DEFAULT 'student',
+            is_active BOOLEAN NOT NULL DEFAULT TRUE,
             created_at VARCHAR(255) NOT NULL
         )
         """
@@ -135,6 +137,41 @@ def init_db():
         """
     )
 
+    # Migrate existing accounts while retaining their current activation state.
+    cursor.execute("SHOW COLUMNS FROM users LIKE 'is_active'")
+    if not cursor.fetchone():
+        cursor.execute("ALTER TABLE users ADD COLUMN is_active BOOLEAN NOT NULL DEFAULT TRUE")
+
+    cursor.execute(
+        """
+        SELECT tc.CONSTRAINT_NAME, cc.CHECK_CLAUSE
+        FROM information_schema.TABLE_CONSTRAINTS tc
+        JOIN information_schema.CHECK_CONSTRAINTS cc
+          ON cc.CONSTRAINT_SCHEMA = tc.CONSTRAINT_SCHEMA
+         AND cc.CONSTRAINT_NAME = tc.CONSTRAINT_NAME
+        WHERE tc.TABLE_SCHEMA = DATABASE()
+          AND tc.TABLE_NAME = 'users'
+          AND tc.CONSTRAINT_TYPE = 'CHECK'
+        """
+    )
+    role_constraints = [
+        row["CONSTRAINT_NAME"]
+        for row in cursor.fetchall()
+        if "role" in row["CHECK_CLAUSE"].lower()
+        and not all(role in row["CHECK_CLAUSE"].lower() for role in ("officer", "adviser"))
+    ]
+    for constraint_name in role_constraints:
+        escaped_name = constraint_name.replace("`", "``")
+        cursor.execute(f"ALTER TABLE users DROP CHECK `{escaped_name}`")
+    if role_constraints:
+        cursor.execute(
+            """
+            ALTER TABLE users
+            ADD CONSTRAINT users_role_check
+            CHECK (role IN ('admin', 'officer', 'adviser', 'student'))
+            """
+        )
+
     # Check and add columns safely if missing
     cursor.execute("SHOW COLUMNS FROM events LIKE 'attendance_starts_at'")
     if not cursor.fetchone():
@@ -163,11 +200,32 @@ def init_db():
 
 
 def login_required(view):
+    return roles_required("admin")(view)
+
+
+def roles_required(*allowed_roles):
+    def decorate(view):
+        @wraps(view)
+        def wrapped(*args, **kwargs):
+            if not session.get("user_id"):
+                if request.path.startswith("/api/"):
+                    return jsonify({"error": "Login required"}), 401
+                return redirect(url_for("login"))
+            if session.get("role") not in allowed_roles:
+                if request.path.startswith("/api/"):
+                    return jsonify({"error": "You do not have permission to do this."}), 403
+                abort(403)
+            return view(*args, **kwargs)
+
+        return wrapped
+
+    return decorate
+
+
+def authenticated_required(view):
     @wraps(view)
     def wrapped(*args, **kwargs):
-        if session.get("role") != "admin":
-            if request.path.startswith("/api/"):
-                return jsonify({"error": "Login required"}), 401
+        if not session.get("user_id"):
             return redirect(url_for("login"))
         return view(*args, **kwargs)
 
@@ -259,6 +317,17 @@ def parse_student_workbook(file_storage):
 @app.before_request
 def ensure_db():
     init_db()
+    if session.get("user_id"):
+        _, cursor = get_db()
+        cursor.execute(
+            "SELECT role, is_active FROM users WHERE id = %s",
+            (session["user_id"],),
+        )
+        user = cursor.fetchone()
+        if user is None or not user["is_active"]:
+            session.clear()
+        else:
+            session["role"] = user["role"]
 
 
 @app.errorhandler(413)
@@ -268,19 +337,15 @@ def request_entity_too_large(_error):
 
 @app.route("/")
 def home():
-    if session.get("role") == "admin":
-        return redirect(url_for("dashboard"))
-    if session.get("role") == "student":
-        return redirect(url_for("student_lookup_page"))
+    if session.get("user_id"):
+        return redirect(url_for("role_dashboard"))
     return redirect(url_for("login"))
 
 
 @app.route("/login", methods=["GET", "POST"])
 def login():
-    if session.get("role") == "admin":
-        return redirect(url_for("dashboard"))
-    if session.get("role") == "student":
-        return redirect(url_for("student_lookup_page"))
+    if session.get("user_id"):
+        return redirect(url_for("role_dashboard"))
 
     error = None
     if request.method == "POST":
@@ -291,44 +356,40 @@ def login():
         cursor.execute("SELECT * FROM users WHERE username = %s", (username,))
         user = cursor.fetchone()
         
-        if user and check_password_hash(user["password_hash"], password):
+        if user and not user["is_active"]:
+            error = "Your account is waiting for administrator approval."
+        elif user and check_password_hash(user["password_hash"], password):
             session.clear()
             session["user_id"] = user["id"]
             session["username"] = user["username"]
             session["role"] = user["role"]
-            
-            if user["role"] == "admin":
-                return redirect(url_for("dashboard"))
-            else:
-                return redirect(url_for("student_lookup_page"))
+            session.permanent = request.form.get("remember_me") == "on"
+            return redirect(url_for("role_dashboard"))
                 
-        error = "Invalid username or password."
+        elif error is None:
+            error = "Invalid username or password."
     return render_template("login.html", error=error)
 
 
 @app.route("/register", methods=["GET", "POST"])
 def register():
-    if session.get("role") == "admin":
-        return redirect(url_for("dashboard"))
-    if session.get("role") == "student":
-        return redirect(url_for("student_lookup_page"))
+    if session.get("user_id"):
+        return redirect(url_for("role_dashboard"))
 
     error = None
     if request.method == "POST":
-        role = request.form.get("role", "")
+        role = "student"
         password = request.form.get("password", "")
         db, cursor = get_db()
 
         if len(password) < 8:
             error = "Password must be at least 8 characters."
-        elif role not in ("admin", "student"):
-            error = "Choose whether this account is for an admin or student."
         else:
-            username = request.form.get("username" if role == "admin" else "student_id", "").strip()
-            full_name = request.form.get("full_name", "").strip() if role == "student" else "Administrator"
-            course = request.form.get("course", "").strip() if role == "student" else ""
+            username = request.form.get("student_id", "").strip()
+            full_name = request.form.get("full_name", "").strip()
+            course = request.form.get("course", "").strip()
 
-            if not username or (role == "student" and not full_name):
+            if not username or not full_name:
                 error = "Required account details are missing."
             else:
                 cursor.execute("SELECT 1 FROM users WHERE username = %s", (username,))
@@ -338,23 +399,19 @@ def register():
                     try:
                         cursor.execute(
                             """
-                            INSERT INTO users (username, full_name, course, password_hash, role, created_at) 
-                            VALUES (%s, %s, %s, %s, %s, %s)
+                            INSERT INTO users (username, full_name, course, password_hash, role, is_active, created_at)
+                            VALUES (%s, %s, %s, %s, 'student', FALSE, %s)
                             """,
-                            (username, full_name, course, generate_password_hash(password), role, now_iso()),
+                            (username, full_name, course, generate_password_hash(password), now_iso()),
                         )
-                        
-                        # Sync students table for roster/attendance support if registered as student
-                        if role == "student":
-                            cursor.execute(
-                                """
-                                INSERT INTO students (student_id, full_name, course, created_at)
-                                VALUES (%s, %s, %s, %s)
-                                ON DUPLICATE KEY UPDATE full_name = VALUES(full_name), course = VALUES(course)
-                                """,
-                                (username, full_name, course, now_iso())
-                            )
-                            
+                        cursor.execute(
+                            """
+                            INSERT INTO students (student_id, full_name, course, created_at)
+                            VALUES (%s, %s, %s, %s)
+                            ON DUPLICATE KEY UPDATE full_name = VALUES(full_name), course = VALUES(course)
+                            """,
+                            (username, full_name, course, now_iso()),
+                        )
                         db.commit()
                         return redirect(url_for("login"))
                     except mysql.connector.Error:
@@ -371,53 +428,356 @@ def logout():
 
 
 @app.route("/dashboard")
-@login_required
 def dashboard():
-    return render_template("dashboard.html", username=session.get("username"))
+    return redirect(url_for("role_dashboard"))
 
+
+@app.route("/admin/dashboard")
+@roles_required("admin")
+def admin_dashboard():
+    return render_template("dashboard.html", username=session.get("username"), role="admin")
+
+
+@app.route("/officer/dashboard")
+@roles_required("officer")
+def officer_dashboard():
+    return render_template("dashboard.html", username=session.get("username"), role="officer")
+
+
+@app.route("/adviser/dashboard")
+@roles_required("adviser")
+def adviser_dashboard():
+    return render_template("adviser_dashboard.html", username=session.get("username"), role="adviser")
+
+
+@app.route("/student/dashboard")
+@roles_required("student")
+def student_dashboard():
+    return redirect(url_for("student_lookup_page"))
+
+
+@app.route("/role-dashboard")
+@authenticated_required
+def role_dashboard():
+    destinations = {
+        "admin": "admin_dashboard",
+        "officer": "officer_dashboard",
+        "adviser": "adviser_dashboard",
+        "student": "student_dashboard",
+    }
+    endpoint = destinations.get(session.get("role"))
+    if endpoint is None:
+        session.clear()
+        return redirect(url_for("login"))
+    return redirect(url_for(endpoint))
 
 @app.route("/student-lookup")
+@roles_required("admin", "student")
 def student_lookup_page():
-    student_id = request.args.get("student_id", "").strip()
+    is_student = session.get("role") == "student"
+    student_id = session.get("username", "") if is_student else request.args.get("student_id", "").strip()
+    return render_template("student_lookup.html", student_id=student_id, is_student=is_student)
+
+
+@app.route("/profile", methods=["GET", "POST"])
+@authenticated_required
+def profile():
+    error = None
+    success = None
     db, cursor = get_db()
-    if session.get("role") == "student":
-        cursor.execute(
-            "SELECT username FROM users WHERE id = %s",
-            (session["user_id"],),
-        )
-        user = cursor.fetchone()
-        if user is None:
-            session.clear()
-            return redirect(url_for("login"))
-        student_id = user["username"]
-    return render_template("student_lookup.html", student_id=student_id)
+    cursor.execute(
+        "SELECT id, username, full_name, course, password_hash FROM users WHERE id = %s",
+        (session["user_id"],),
+    )
+    user = cursor.fetchone()
+    if user is None:
+        session.clear()
+        return redirect(url_for("login"))
+
+    if request.method == "POST":
+        full_name = request.form.get("full_name", "").strip()
+        course = request.form.get("course", "").strip()
+        current_password = request.form.get("current_password", "")
+        new_password = request.form.get("new_password", "")
+        confirm_password = request.form.get("confirm_password", "")
+        if not full_name:
+            error = "Full name is required."
+        elif new_password and not check_password_hash(user["password_hash"], current_password):
+            error = "Current password is incorrect."
+        elif new_password and len(new_password) < 8:
+            error = "New password must be at least 8 characters."
+        elif new_password and new_password != confirm_password:
+            error = "New passwords do not match."
+        else:
+            password_hash = generate_password_hash(new_password) if new_password else user["password_hash"]
+            cursor.execute(
+                "UPDATE users SET full_name = %s, course = %s, password_hash = %s WHERE id = %s",
+                (full_name, course, password_hash, user["id"]),
+            )
+            if session.get("role") == "student":
+                cursor.execute(
+                    "UPDATE students SET full_name = %s, course = %s WHERE student_id = %s",
+                    (full_name, course, user["username"]),
+                )
+            db.commit()
+            success = "Profile updated."
+            cursor.execute(
+                "SELECT id, username, full_name, course, password_hash FROM users WHERE id = %s",
+                (session["user_id"],),
+            )
+            user = cursor.fetchone()
+    return render_template("profile.html", user=user, error=error, success=success)
 
 
 @app.get("/api/accounts")
 @login_required
 def list_accounts():
+    role_filter = request.args.get("role", "").strip()
+    query = request.args.get("q", "").strip()
+    if role_filter and role_filter not in ("admin", "officer", "adviser", "student"):
+        return jsonify({"error": "Invalid account role filter."}), 400
+    try:
+        page = max(1, int(request.args.get("page", "1")))
+    except ValueError:
+        return jsonify({"error": "Page must be a positive number."}), 400
+    if len(query) > 100:
+        return jsonify({"error": "Search text must be 100 characters or fewer."}), 400
+
     db, cursor = get_db()
-    cursor.execute("SELECT id, username, full_name, course, role, created_at FROM users ORDER BY full_name ASC")
+    filters = []
+    values = []
+    if role_filter:
+        filters.append("role = %s")
+        values.append(role_filter)
+    if query:
+        filters.append("(username LIKE %s OR full_name LIKE %s OR course LIKE %s)")
+        values.extend([f"%{query}%"] * 3)
+    where_clause = f"WHERE {' AND '.join(filters)}" if filters else ""
+    cursor.execute(f"SELECT COUNT(*) AS n FROM users {where_clause}", tuple(values))
+    total = cursor.fetchone()["n"]
+    page_size = 10
+    page_count = max(1, (total + page_size - 1) // page_size)
+    page = min(page, page_count)
+    cursor.execute(
+        f"""
+        SELECT id, username, full_name, course, role, is_active, created_at
+        FROM users {where_clause}
+        ORDER BY full_name ASC, id ASC
+        LIMIT %s OFFSET %s
+        """,
+        tuple(values + [page_size, (page - 1) * page_size]),
+    )
     rows = cursor.fetchall()
-    return jsonify([dict(row) for row in rows])
+    return jsonify(
+        {
+            "accounts": [dict(row) for row in rows],
+            "page": page,
+            "pages": page_count,
+            "total": total,
+        }
+    )
+
+
+@app.post("/api/accounts")
+@login_required
+def create_account():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "Account details are required."}), 400
+    username = str(data.get("username") or "").strip()
+    full_name = str(data.get("full_name") or "").strip()
+    course = str(data.get("course") or "").strip()
+    password = data.get("password") or ""
+    role = data.get("role")
+    if not username or not full_name:
+        return jsonify({"error": "Username/student ID and full name are required."}), 400
+    if role not in ("admin", "officer", "adviser", "student"):
+        return jsonify({"error": "Choose a valid account role."}), 400
+    if not isinstance(password, str) or len(password) < 8:
+        return jsonify({"error": "Password must be at least 8 characters."}), 400
+
+    db, cursor = get_db()
+    cursor.execute("SELECT 1 FROM users WHERE username = %s", (username,))
+    if cursor.fetchone():
+        return jsonify({"error": "That username or student ID is already in use."}), 400
+    try:
+        cursor.execute(
+            """
+            INSERT INTO users (username, full_name, course, password_hash, role, is_active, created_at)
+            VALUES (%s, %s, %s, %s, %s, TRUE, %s)
+            """,
+            (username, full_name, course, generate_password_hash(password), role, now_iso()),
+        )
+        if role == "student":
+            cursor.execute(
+                """
+                INSERT INTO students (student_id, full_name, course, created_at)
+                VALUES (%s, %s, %s, %s)
+                ON DUPLICATE KEY UPDATE full_name = VALUES(full_name), course = VALUES(course)
+                """,
+                (username, full_name, course, now_iso()),
+            )
+        db.commit()
+    except mysql.connector.Error:
+        db.rollback()
+        app.logger.exception("Failed to create account.")
+        return jsonify({"error": "Could not create the account."}), 500
+    return jsonify({"ok": True}), 201
+
+
+@app.patch("/api/accounts/<int:user_id>")
+@login_required
+def edit_account(user_id):
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "Account changes are required."}), 400
+    username = str(data.get("username") or "").strip()
+    full_name = str(data.get("full_name") or "").strip()
+    course = str(data.get("course") or "").strip()
+    role = data.get("role")
+    if not username or not full_name:
+        return jsonify({"error": "Username/student ID and full name are required."}), 400
+    if role not in ("admin", "officer", "adviser", "student"):
+        return jsonify({"error": "Choose a valid account role."}), 400
+
+    db, cursor = get_db()
+    cursor.execute("SELECT id, username, role, is_active FROM users WHERE id = %s", (user_id,))
+    current = cursor.fetchone()
+    if current is None:
+        return jsonify({"error": "Account not found."}), 404
+    cursor.execute("SELECT id FROM users WHERE username = %s AND id != %s", (username, user_id))
+    if cursor.fetchone():
+        return jsonify({"error": "That username or student ID is already in use."}), 400
+    if current["role"] == "admin" and current["is_active"] and role != "admin":
+        cursor.execute("SELECT COUNT(*) AS n FROM users WHERE role = 'admin' AND is_active = TRUE")
+        if cursor.fetchone()["n"] <= 1:
+            return jsonify({"error": "You cannot remove or deactivate the last active administrator."}), 409
+    try:
+        cursor.execute(
+            "UPDATE users SET username = %s, full_name = %s, course = %s, role = %s WHERE id = %s",
+            (username, full_name, course, role, user_id),
+        )
+        if current["role"] == "student" and role == "student":
+            cursor.execute(
+                "SELECT id FROM students WHERE student_id = %s",
+                (current["username"],),
+            )
+            if cursor.fetchone():
+                cursor.execute(
+                    """
+                    UPDATE students
+                    SET student_id = %s, full_name = %s, course = %s
+                    WHERE student_id = %s
+                    """,
+                    (username, full_name, course, current["username"]),
+                )
+            else:
+                cursor.execute(
+                    """
+                    INSERT INTO students (student_id, full_name, course, created_at)
+                    VALUES (%s, %s, %s, %s)
+                    """,
+                    (username, full_name, course, now_iso()),
+                )
+        elif role == "student":
+            cursor.execute(
+                """
+                INSERT INTO students (student_id, full_name, course, created_at)
+                VALUES (%s, %s, %s, %s)
+                ON DUPLICATE KEY UPDATE full_name = VALUES(full_name), course = VALUES(course)
+                """,
+                (username, full_name, course, now_iso()),
+            )
+        if user_id == session.get("user_id"):
+            session["username"] = username
+            session["role"] = role
+        db.commit()
+    except mysql.connector.Error:
+        db.rollback()
+        app.logger.exception("Failed to update account %s.", user_id)
+        return jsonify({"error": "Could not update the account."}), 500
+    return jsonify({"ok": True})
+
+
+@app.post("/api/accounts/<int:user_id>/activation")
+@login_required
+def set_account_activation(user_id):
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not isinstance(data.get("is_active"), bool):
+        return jsonify({"error": "Choose whether the account is active."}), 400
+    is_active = data["is_active"]
+    db, cursor = get_db()
+    cursor.execute("SELECT id, role, is_active FROM users WHERE id = %s", (user_id,))
+    user = cursor.fetchone()
+    if user is None:
+        return jsonify({"error": "Account not found."}), 404
+    if user["role"] == "admin" and user["is_active"] and not is_active:
+        cursor.execute("SELECT COUNT(*) AS n FROM users WHERE role = 'admin' AND is_active = TRUE")
+        if cursor.fetchone()["n"] <= 1:
+            return jsonify({"error": "You cannot deactivate the last active administrator."}), 409
+    cursor.execute("UPDATE users SET is_active = %s WHERE id = %s", (is_active, user_id))
+    db.commit()
+    if user_id == session.get("user_id") and not is_active:
+        session.clear()
+    return jsonify({"ok": True})
+
+
+@app.delete("/api/accounts/<int:user_id>")
+@login_required
+def delete_account(user_id):
+    if user_id == session.get("user_id"):
+        return jsonify({"error": "You cannot delete the account you are currently using."}), 409
+    db, cursor = get_db()
+    cursor.execute("SELECT id, role, is_active FROM users WHERE id = %s", (user_id,))
+    user = cursor.fetchone()
+    if user is None:
+        return jsonify({"error": "Account not found."}), 404
+    if user["role"] == "admin" and user["is_active"]:
+        cursor.execute("SELECT COUNT(*) AS n FROM users WHERE role = 'admin' AND is_active = TRUE")
+        if cursor.fetchone()["n"] <= 1:
+            return jsonify({"error": "You cannot delete the last active administrator."}), 409
+    cursor.execute("DELETE FROM users WHERE id = %s", (user_id,))
+    db.commit()
+    return jsonify({"ok": True})
 
 
 @app.post("/api/accounts/<int:user_id>/role")
 @login_required
 def update_user_role(user_id):
-    data = request.get_json(force=True)
+    data = request.get_json(silent=True) or {}
     new_role = data.get("role")
-    if new_role not in ("admin", "student"):
+    if new_role not in ("admin", "officer", "adviser", "student"):
         return jsonify({"error": "Invalid role specified."}), 400
-        
     db, cursor = get_db()
+    cursor.execute(
+        "SELECT id, username, full_name, course, role, is_active FROM users WHERE id = %s",
+        (user_id,),
+    )
+    user = cursor.fetchone()
+    if user is None:
+        return jsonify({"error": "Account not found."}), 404
+    if user["role"] == "admin" and user["is_active"] and new_role != "admin":
+        cursor.execute("SELECT COUNT(*) AS n FROM users WHERE role = 'admin' AND is_active = TRUE")
+        if cursor.fetchone()["n"] <= 1:
+            return jsonify({"error": "You cannot demote the last active administrator."}), 409
     cursor.execute("UPDATE users SET role = %s WHERE id = %s", (new_role, user_id))
+    if new_role == "student":
+        cursor.execute(
+            """
+            INSERT INTO students (student_id, full_name, course, created_at)
+            VALUES (%s, %s, %s, %s)
+            ON DUPLICATE KEY UPDATE full_name = VALUES(full_name), course = VALUES(course)
+            """,
+            (user["username"], user["full_name"], user["course"], now_iso()),
+        )
+    if user_id == session.get("user_id"):
+        session["role"] = new_role
     db.commit()
     return jsonify({"ok": True})
 
 
 @app.get("/api/stats")
-@login_required
+@roles_required("admin", "officer", "adviser")
 def stats():
     db, cursor = get_db()
     cursor.execute("SELECT COUNT(*) AS n FROM students")
@@ -443,7 +803,7 @@ def stats():
 
 
 @app.get("/api/students")
-@login_required
+@roles_required("admin", "officer")
 def list_students():
     db, cursor = get_db()
     cursor.execute(
@@ -454,7 +814,7 @@ def list_students():
 
 
 @app.post("/api/students")
-@login_required
+@roles_required("admin", "officer")
 def add_student():
     data = request.get_json(force=True)
     student_id = (data.get("student_id") or "").strip()
@@ -478,7 +838,7 @@ def add_student():
 
 
 @app.post("/api/students/import")
-@login_required
+@roles_required("admin", "officer")
 def import_students():
     upload = request.files.get("file")
     if upload is None or not upload.filename:
@@ -526,7 +886,7 @@ def import_students():
 
 
 @app.delete("/api/students/<int:student_pk>")
-@login_required
+@roles_required("admin", "officer")
 def delete_student(student_pk):
     db, cursor = get_db()
     cursor.execute("DELETE FROM students WHERE id = %s", (student_pk,))
@@ -535,7 +895,7 @@ def delete_student(student_pk):
 
 
 @app.get("/api/events")
-@login_required
+@roles_required("admin", "officer", "adviser")
 def list_events():
     db, cursor = get_db()
     cursor.execute(
@@ -552,7 +912,7 @@ def list_events():
 
 
 @app.post("/api/events")
-@login_required
+@roles_required("admin", "officer")
 def add_event():
     data = request.get_json(force=True)
     title = (data.get("title") or "").strip()
@@ -598,7 +958,7 @@ def add_event():
 
 
 @app.delete("/api/events/<int:event_id>")
-@login_required
+@roles_required("admin", "officer")
 def delete_event(event_id):
     db, cursor = get_db()
     cursor.execute("DELETE FROM events WHERE id = %s", (event_id,))
@@ -635,6 +995,7 @@ def event_check_in_page(event_id):
 
 
 @app.get("/events/<int:event_id>/student-lookup")
+@roles_required("admin", "adviser", "student")
 def event_student_lookup_page(event_id):
     db, cursor = get_db()
     cursor.execute(
@@ -644,11 +1005,23 @@ def event_student_lookup_page(event_id):
     event = cursor.fetchone()
     if event is None:
         return "Event not found.", 404
-    return render_template("event_student_lookup.html", event=dict(event))
+    return render_template(
+        "event_student_lookup.html",
+        event=dict(event),
+        is_student=session.get("role") == "student",
+        student_id=session.get("username", ""),
+    )
 
 
 @app.get("/api/events/<int:event_id>/student-lookup")
+@roles_required("admin", "adviser", "student")
 def event_student_lookup(event_id):
+    query = request.args.get("q", "").strip()
+    if not query or len(query) > 100:
+        return jsonify({"error": "Enter a student ID or first name (up to 100 characters)."}), 400
+    if session.get("role") == "student" and query != session.get("username"):
+        return jsonify({"error": "You can only look up your own attendance."}), 403
+
     db, cursor = get_db()
     cursor.execute(
         "SELECT id FROM events WHERE id = %s", (event_id,)
@@ -657,22 +1030,30 @@ def event_student_lookup(event_id):
     if event is None:
         return jsonify({"error": "Event not found."}), 404
 
-    query = request.args.get("q", "").strip()
-    if not query or len(query) > 100:
-        return jsonify({"error": "Enter a student ID or first name (up to 100 characters)."}), 400
-
-    cursor.execute(
-        """
-        SELECT s.student_id, s.full_name,
-               a.status AS attendance_status, a.marked_at
-        FROM students s
-        LEFT JOIN attendance a ON a.student_id = s.id AND a.event_id = %s
-        WHERE s.student_id = %s
-           OR LOWER(SUBSTRING_INDEX(s.full_name, ' ', 1)) = LOWER(%s)
-        ORDER BY s.full_name ASC
-        """,
-        (event_id, query, query),
-    )
+    if session.get("role") == "student":
+        cursor.execute(
+            """
+            SELECT s.student_id, s.full_name,
+                   a.status AS attendance_status, a.marked_at
+            FROM students s
+            LEFT JOIN attendance a ON a.student_id = s.id AND a.event_id = %s
+            WHERE s.student_id = %s
+            """,
+            (event_id, session["username"]),
+        )
+    else:
+        cursor.execute(
+            """
+            SELECT s.student_id, s.full_name,
+                   a.status AS attendance_status, a.marked_at
+            FROM students s
+            LEFT JOIN attendance a ON a.student_id = s.id AND a.event_id = %s
+            WHERE s.student_id = %s
+               OR LOWER(SUBSTRING_INDEX(s.full_name, ' ', 1)) = LOWER(%s)
+            ORDER BY s.full_name ASC
+            """,
+            (event_id, query, query),
+        )
     rows = cursor.fetchall()
     if not rows:
         return jsonify({"error": "No roster student matched that student ID or first name."}), 404
@@ -778,7 +1159,7 @@ def student_check_in(event_id):
 
 
 @app.get("/api/events/<int:event_id>/attendance")
-@login_required
+@roles_required("admin", "officer", "adviser")
 def event_attendance(event_id):
     db, cursor = get_db()
     cursor.execute("SELECT * FROM events WHERE id = %s", (event_id,))
@@ -806,7 +1187,7 @@ def event_attendance(event_id):
 
 
 @app.post("/api/events/<int:event_id>/attendance")
-@login_required
+@roles_required("admin", "officer")
 def mark_attendance(event_id):
     data = request.get_json(force=True)
     student_pk = data.get("student_pk")
@@ -864,7 +1245,7 @@ def mark_attendance(event_id):
 
 
 @app.get("/api/sanctions")
-@login_required
+@roles_required("admin", "officer", "adviser")
 def list_sanctions():
     db, cursor = get_db()
     cursor.execute(
@@ -885,7 +1266,7 @@ def list_sanctions():
 
 
 @app.post("/api/sanctions/<int:sanction_id>")
-@login_required
+@roles_required("admin", "officer")
 def update_sanction(sanction_id):
     data = request.get_json(force=True)
     db, cursor = get_db()
@@ -920,7 +1301,10 @@ def update_sanction(sanction_id):
 
 
 @app.get("/api/lookup/<student_id>")
+@roles_required("admin", "student")
 def public_lookup(student_id):
+    if session.get("role") == "student" and student_id != session.get("username"):
+        return jsonify({"error": "You can only look up your own attendance."}), 403
     db, cursor = get_db()
     cursor.execute(
         "SELECT id, student_id, full_name, course FROM students WHERE student_id = %s",

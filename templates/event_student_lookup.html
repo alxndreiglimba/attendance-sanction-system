@@ -11,16 +11,19 @@
     <p class="eyebrow">Event student look-up</p>
     <h1>{{ event.title }}</h1>
     <p class="lede">{{ event.event_date }}{% if event.location %} · {{ event.location }}{% endif %}</p>
-    <p class="lede">Search the student roster by student ID or exact first name to see attendance for this event.</p>
+    <p class="lede">{% if is_student %}Check your attendance for this event.{% else %}Search the roster by student ID or exact first name.{% endif %}</p>
     <form id="student-lookup-form">
-      <label>Student ID or first name
-        <input name="query" required maxlength="100" autocomplete="off" placeholder="2026-108447 or Alexandrei" />
+      <label>{% if is_student %}Your student ID{% else %}Student ID or first name{% endif %}
+        <input name="query" required maxlength="100" autocomplete="off" placeholder="2026-108447 or Alexandrei" value="{{ student_id if is_student else '' }}" {% if is_student %}readonly{% endif %} />
       </label>
       <button type="submit">Look up</button>
     </form>
     <p id="lookup-message" class="hidden" aria-live="polite"></p>
     <div id="lookup-results" class="list"></div>
-    <p class="hint"><a href="{{ url_for('event_check_in_page', event_id=event.id) }}">Go to event check-in</a></p>
+    <p class="hint">
+      {% if is_student %}<a href="{{ url_for('profile') }}">My profile</a> · {% endif %}
+      <a href="{{ url_for('logout') if is_student else url_for('dashboard') }}">{{ 'Log out' if is_student else 'Back to dashboard' }}</a>
+    </p>
   </main>
   <script>
     const form = document.getElementById("student-lookup-form");

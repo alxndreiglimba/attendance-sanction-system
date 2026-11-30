@@ -9,11 +9,12 @@
 <body>
   <header class="topbar">
     <div>
-      <p class="eyebrow">Owner console</p>
+      <p class="eyebrow">{{ "Owner console" if role == "admin" else "Officer console" }}</p>
       <h1>Attendance &amp; sanctions</h1>
     </div>
     <div class="topbar-actions">
-      <span>Signed in as {{ username }}</span>
+      <span>Signed in as {{ username }} · {{ role|title }}</span>
+      <a class="ghost" href="{{ url_for('profile') }}">My profile</a>
       <a class="ghost" href="{{ url_for('student_lookup_page') }}">Student lookup</a>
       <a class="ghost" href="{{ url_for('logout') }}">Sign out</a>
     </div>
@@ -25,6 +26,7 @@
     <button data-tab="events" class="active">Events</button>
     <button data-tab="students">Students</button>
     <button data-tab="sanctions">Sanctions</button>
+    {% if role == "admin" %}<button data-tab="accounts">Accounts</button>{% endif %}
   </nav>
 
   <section id="panel-events" class="panel">
@@ -97,6 +99,47 @@
       <div id="sanction-list" class="list"></div>
     </div>
   </section>
+
+  {% if role == "admin" %}
+  <section id="panel-accounts" class="panel hidden">
+    <div class="split">
+      <form id="account-create-form" class="card">
+        <h2>Create account</h2>
+        <label>Role
+          <select name="role" required>
+            <option value="officer">Officer</option>
+            <option value="adviser">Adviser</option>
+            <option value="student">Student</option>
+            <option value="admin">Admin</option>
+          </select>
+        </label>
+        <label>Username / student ID <input name="username" required /></label>
+        <label>Full name <input name="full_name" required /></label>
+        <label>Program / course <input name="course" /></label>
+        <label>Temporary password <input name="password" type="password" minlength="8" required /></label>
+        <button type="submit">Create active account</button>
+      </form>
+      <div class="card grow">
+        <h2>Manage accounts</h2>
+        <div class="account-filters">
+          <label>Search <input id="account-search" type="search" placeholder="Name, ID or course" /></label>
+          <label>Role
+            <select id="account-role-filter">
+              <option value="">All roles</option>
+              <option value="admin">Admin</option>
+              <option value="officer">Officer</option>
+              <option value="adviser">Adviser</option>
+              <option value="student">Student</option>
+            </select>
+          </label>
+          <button type="button" class="ghost small" id="refresh-accounts">Refresh</button>
+        </div>
+        <div id="account-list" class="list"></div>
+        <div id="account-pagination" class="actions"></div>
+      </div>
+    </div>
+  </section>
+  {% endif %}
 
   <p id="toast" class="toast hidden"></p>
   <script src="{{ url_for('static', filename='app.js') }}"></script>
