@@ -11,7 +11,16 @@
     <p class="eyebrow">Student check-in</p>
     <h1>{{ event.title }}</h1>
     <p class="lede">{{ event.event_date }}{% if event.location %} · {{ event.location }}{% endif %}</p>
-    {% if event.attendance_starts_at and event.attendance_cutoff_at %}
+    {% if sessions %}
+      <label>Event session
+        <select id="checkin-session">
+          {% for item in sessions %}
+            <option value="{{ item.id }}" {% if selected_session and item.id == selected_session.id %}selected{% endif %}>{{ item.session_name }} · {{ item.attendance_starts_at.replace("T", " ") }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <p class="meta">Check-in window: {{ selected_session.attendance_starts_at.replace("T", " ") }} – {{ selected_session.attendance_cutoff_at.replace("T", " ") }}</p>
+    {% elif event.attendance_starts_at and event.attendance_cutoff_at %}
       <p class="meta">Check-in window: {{ event.attendance_starts_at.replace("T", " ") }} – {{ event.attendance_cutoff_at.replace("T", " ") }}</p>
     {% else %}
       <p class="banner error">Student check-in has not been scheduled for this event.</p>
@@ -20,7 +29,8 @@
     <form id="checkin-form">
       <label>Student ID <input name="student_id" required autocomplete="off" placeholder="2026-108447" /></label>
       <label>Full name <input name="full_name" required autocomplete="name" placeholder="Alexandrei Galimba" /></label>
-      <button type="submit" {% if not event.attendance_starts_at or not event.attendance_cutoff_at %}disabled{% endif %}>Check in</button>
+      <button type="submit" name="action" value="check-in" {% if not selected_session and (not event.attendance_starts_at or not event.attendance_cutoff_at) %}disabled{% endif %}>Check in</button>
+      {% if selected_session %}<button type="submit" name="action" value="check-out" class="ghost">Check out</button>{% endif %}
     </form>
   </main>
   <script>
@@ -29,11 +39,14 @@
 
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
-      statusEl.textContent = "Checking you in…";
+      const action = event.submitter ? event.submitter.value : "check-in";
+      statusEl.textContent = action === "check-out" ? "Checking you out…" : "Checking you in…";
       statusEl.className = "lede";
       const payload = Object.fromEntries(new FormData(form));
+      payload.session_id = document.getElementById("checkin-session")?.value || null;
       try {
-        const response = await fetch("/api/events/{{ event.id }}/check-in", {
+        const path = action === "check-out" ? "check-out" : "check-in";
+        const response = await fetch("/api/events/{{ event.id }}/" + path, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
@@ -42,9 +55,10 @@
         if (!response.ok) {
           throw new Error(data.error || "Unable to check in.");
         }
-        statusEl.textContent = `You are checked in, ${data.full_name}.`;
+        statusEl.textContent = action === "check-out"
+          ? `You are checked out. Recorded at ${data.checked_out_at}.`
+          : `You are checked in, ${data.full_name}.`;
         statusEl.className = "banner success";
-        form.reset();
       } catch (error) {
         statusEl.textContent = error.message || "Unable to check in. Please try again.";
         statusEl.className = "banner error";

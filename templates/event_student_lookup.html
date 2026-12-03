@@ -56,8 +56,14 @@
           name.textContent = student.full_name;
           const details = document.createElement("p");
           details.className = "meta";
-          details.textContent = `${student.student_id} · ${student.attendance_status || "Not recorded"}${student.marked_at ? ` · Recorded ${student.marked_at}` : ""}`;
+          details.textContent = student.student_id;
           item.append(name, details);
+          student.attendance.forEach((attendance) => {
+            const session = document.createElement("p");
+            session.className = "meta";
+            session.textContent = `${attendance.session_name}: ${attendance.status}${attendance.check_in_at ? ` · In ${attendance.check_in_at}` : ""}${attendance.check_out_at ? ` · Out ${attendance.check_out_at}` : ""}${attendance.marked_at ? ` · Recorded ${attendance.marked_at}` : ""}`;
+            item.append(session);
+          });
           results.append(item);
         });
       } catch (error) {

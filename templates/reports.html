@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Event reports · Attendance</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}" />
+</head>
+<body>
+  <header class="topbar">
+    <div><p class="eyebrow">Reports</p><h1>Event attendance reports</h1></div>
+    <div class="topbar-actions"><a class="ghost" href="{{ url_for('role_dashboard') }}">Back to dashboard</a></div>
+  </header>
+  <main class="panel card">
+    <p class="lede">Choose an event to view attendance, session check-in/out, and fine totals grouped by institute, program, and sex.</p>
+    <div class="list">
+      {% for event in events %}
+        <article class="item">
+          <h2>{{ event.title }}</h2>
+          <p class="meta">{{ event.event_date }} · {{ event.location or "No location" }}</p>
+          <a class="ghost small" href="{{ url_for('event_report', event_id=event.id) }}">Open printable report</a>
+        </article>
+      {% else %}
+        <p class="lede">No events have been created.</p>
+      {% endfor %}
+    </div>
+  </main>
+</body>
+</html>

@@ -20,6 +20,14 @@
     </form>
     <p id="lookup-error" class="banner error hidden"></p>
     <div id="lookup-result" class="hidden"></div>
+    <section class="card">
+      <h2>Announcements</h2>
+      <div id="student-announcements" class="list"></div>
+    </section>
+    <section class="weather-card" aria-live="polite">
+      <strong>Current weather</strong>
+      <span id="student-weather">Loading weather…</span>
+    </section>
     <p class="hint">
       {% if is_student %}
         <a href="{{ url_for('profile') }}">My profile</a> ·
@@ -64,7 +72,12 @@
           const item = document.createElement("li");
           const eventName = document.createElement("strong");
           eventName.textContent = row.title;
-          item.append(eventName, ` · ${row.event_date}`, document.createElement("br"), `${row.attendance_status} · ${sanction}`);
+          const session = row.session_name ? ` · ${row.session_name}` : "";
+          const checkTimes = [
+            row.check_in_at ? `In ${row.check_in_at}` : "",
+            row.check_out_at ? `Out ${row.check_out_at}` : "",
+          ].filter(Boolean).join(" · ");
+          item.append(eventName, ` · ${row.event_date}${session}`, document.createElement("br"), `${row.attendance_status} · ${sanction}`, checkTimes ? ` · ${checkTimes}` : "");
           list.append(item);
         });
       } else {
@@ -78,6 +91,32 @@
 
     form.addEventListener("submit", lookup);
     if (document.getElementById("lookup-id").value) lookup();
+
+    async function loadStudentUpdates() {
+      const response = await fetch("/api/announcements");
+      const items = await response.json();
+      if (!response.ok) throw new Error(items.error || "Could not load announcements.");
+      const list = document.getElementById("student-announcements");
+      const escapeHtml = (value) => {
+        const element = document.createElement("span");
+        element.textContent = value == null ? "" : String(value);
+        return element.innerHTML;
+      };
+      list.innerHTML = items.length
+        ? items.map((item) => `<article class="item"><h3>${escapeHtml(item.title)}</h3><p>${escapeHtml(item.body).replace(/\n/g, "<br>")}</p><p class="meta">Posted by ${escapeHtml(item.author)} · ${escapeHtml(item.created_at)}</p></article>`).join("")
+        : "<p class='lede'>No announcements have been published.</p>";
+    }
+    loadStudentUpdates().catch((error) => {
+      document.getElementById("student-announcements").textContent = error.message;
+    });
+    fetch("/api/weather").then(async (response) => {
+      const weather = await response.json();
+      if (!response.ok) throw new Error(weather.error || "Weather is unavailable.");
+      document.getElementById("student-weather").textContent =
+        `${weather.location}: ${weather.temperature}°C · humidity ${weather.humidity}%`;
+    }).catch((error) => {
+      document.getElementById("student-weather").textContent = error.message;
+    });
   </script>
 </body>
 </html>

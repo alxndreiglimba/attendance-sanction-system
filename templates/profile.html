@@ -12,16 +12,26 @@
     <h1>My profile</h1>
     {% if error %}<p class="banner error">{{ error }}</p>{% endif %}
     {% if success %}<p class="banner success">{{ success }}</p>{% endif %}
-    <form method="post">
+    {% if user.profile_photo %}
+      <img class="profile-photo" src="{{ url_for('static', filename=user.profile_photo) }}" alt="Current profile photo" />
+    {% endif %}
+    <form method="post" enctype="multipart/form-data">
+      <label>Profile photo (JPG, PNG, or WebP; up to 5 MB)
+        <input type="file" name="profile_photo" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" />
+      </label>
       <label>Username / student ID
         <input value="{{ user.username }}" disabled />
       </label>
       <label>Full name
         <input name="full_name" value="{{ user.full_name }}" required />
       </label>
-      <label>Program / course
-        <input name="course" value="{{ user.course }}" />
-      </label>
+      {% if session.get("role") == "adviser" %}
+        <p class="meta">Assigned program: {{ user.course or "Not assigned" }}. Contact an Admin to change it.</p>
+      {% else %}
+        <label>Program / course
+          <input name="course" value="{{ user.course }}" />
+        </label>
+      {% endif %}
       <h2>Change password</h2>
       <p class="hint">Leave these fields blank to keep your current password.</p>
       <label>Current password <input type="password" name="current_password" autocomplete="current-password" /></label>

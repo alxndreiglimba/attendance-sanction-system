@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>{{ event.title }} report · Attendance</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}" />
+</head>
+<body>
+  <header class="topbar report-heading">
+    <div>
+      <p class="eyebrow">Attendance report</p>
+      <h1>{{ event.title }}</h1>
+      <p class="meta">{{ event.event_date }} · {{ event.location or "No location" }}</p>
+    </div>
+    <div class="topbar-actions no-print">
+      <button type="button" onclick="window.print()">Print report</button>
+      <a class="ghost" href="{{ url_for('event_report_index') }}">All reports</a>
+    </div>
+  </header>
+  <main class="panel">
+    <section class="card">
+      <h2>Attendance and fine summary</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Institute</th><th>Program</th><th>Sex</th><th>Students</th><th>Present records</th><th>Absent records</th><th>Fine total</th></tr></thead>
+          <tbody>
+            {% for row in summary %}
+              <tr>
+                <td>{{ row.institute }}</td><td>{{ row.program }}</td><td>{{ row.sex }}</td>
+                <td>{{ row.student_count }}</td><td>{{ row.present_count or 0 }}</td><td>{{ row.absent_count or 0 }}</td>
+                <td>{{ "%.2f"|format(row.fine_total|float) }}</td>
+              </tr>
+            {% else %}
+              <tr><td colspan="7">No attendance records are available for this report.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </section>
+    <section class="card">
+      <h2>Session schedule</h2>
+      {% for item in sessions %}
+        <p>{{ item.session_name }} · {{ item.attendance_starts_at.replace("T", " ") }} – {{ item.attendance_cutoff_at.replace("T", " ") }}</p>
+      {% else %}
+        <p class="lede">This event has no configured sessions.</p>
+      {% endfor %}
+    </section>
+    <section class="card">
+      <h2>Student records</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Student ID</th><th>Name</th><th>Institute</th><th>Program</th><th>Sex</th><th>Session</th><th>Status</th><th>Check-in</th><th>Check-out</th><th>Fine</th></tr></thead>
+          <tbody>
+            {% for row in records %}
+              <tr>
+                <td>{{ row.student_id }}</td><td>{{ row.full_name }}</td><td>{{ row.institute or "Not specified" }}</td>
+                <td>{{ row.course or "Not specified" }}</td><td>{{ row.sex or "Not specified" }}</td>
+                <td>{{ row.session_name or "Legacy event attendance" }}</td><td>{{ row.status }}</td>
+                <td>{{ row.check_in_at or "—" }}</td><td>{{ row.check_out_at or "—" }}</td>
+                <td>{{ "%.2f"|format(row.fine_amount|float) }} {{ row.fine_status }}</td>
+              </tr>
+            {% else %}
+              <tr><td colspan="10">No student records are available.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

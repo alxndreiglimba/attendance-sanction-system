@@ -1,6 +1,8 @@
 const toast = document.getElementById("toast");
 let currentAttendanceEventId = null;
+let currentAttendanceSessionId = null;
 let currentAccountPage = 1;
+let currentSessionEventId = null;
 
 function showToast(message) {
   toast.textContent = message;
@@ -40,6 +42,9 @@ document.querySelectorAll(".tabs button").forEach((button) => {
     if (button.dataset.tab === "accounts") {
       loadAccounts().catch((error) => showToast(error.message));
     }
+    if (button.dataset.tab === "announcements") {
+      loadAnnouncements().catch((error) => showToast(error.message));
+    }
   });
 });
 
@@ -51,6 +56,32 @@ async function loadStats() {
     <div class="stat"><span>Open sanctions</span><strong>${stats.unpaid}</strong></div>
     <div class="stat"><span>Unpaid total</span><strong>${Number(stats.unpaid_total).toFixed(2)}</strong></div>
   `;
+}
+
+async function loadWeather() {
+  const details = document.getElementById("weather-details");
+  if (!details) return;
+  try {
+    const weather = await api("/api/weather");
+    details.textContent = `${weather.location}: ${weather.temperature}°C, feels like ${weather.feels_like}°C · humidity ${weather.humidity}% · wind ${weather.wind_speed} km/h`;
+  } catch (error) {
+    details.textContent = error.message;
+  }
+}
+
+async function loadAnnouncements() {
+  const list = document.getElementById("announcement-list");
+  if (!list) return;
+  const announcements = await api("/api/announcements");
+  list.innerHTML = announcements.length
+    ? announcements.map((item) => `
+        <article class="item">
+          <h3>${escapeHtml(item.title)}</h3>
+          <p>${escapeHtml(item.body).replace(/\n/g, "<br>")}</p>
+          <p class="meta">Posted by ${escapeHtml(item.author)} · ${escapeHtml(item.created_at)}</p>
+        </article>
+      `).join("")
+    : "<p class='lede'>No announcements have been published.</p>";
 }
 
 async function loadStudents(eventId = document.getElementById("roster-event-select").value) {
@@ -218,14 +249,30 @@ async function loadEvents() {
   document.getElementById("event-list").innerHTML = events.length
     ? events.map((event) => `
         <article class="item">
-          <h3>${event.title}</h3>
-          <p class="meta">${event.event_date} · ${event.location || "No location"} · Present ${event.present_count || 0} · Absent ${event.absent_count || 0}</p>
-          <p class="meta">${event.attendance_starts_at && event.attendance_cutoff_at
-            ? `Check-in: ${event.attendance_starts_at.replace("T", " ")} – ${event.attendance_cutoff_at.replace("T", " ")}`
-            : "Student check-in is not scheduled."}</p>
+          <h3>${escapeHtml(event.title)}</h3>
+          <p class="meta">${escapeHtml(event.event_date)} · ${escapeHtml(event.location || "No location")} · Present ${event.present_count || 0} · Absent ${event.absent_count || 0}</p>
+          ${event.sessions && event.sessions.length
+            ? `<div class="session-list">${event.sessions.map((session) => `
+                <article class="session-item">
+                  <strong>${escapeHtml(session.session_name)}</strong>
+                  <p class="meta">${escapeHtml(session.attendance_starts_at).replace("T", " ")} – ${escapeHtml(session.attendance_cutoff_at).replace("T", " ")} · Fine ${Number(session.fine_amount).toFixed(2)}</p>
+                  <div class="actions">
+                    <button type="button" class="small" data-open-event="${event.id}" data-session="${session.id}">Take attendance</button>
+                    <a class="ghost small" href="/events/${event.id}/check-in?session_id=${session.id}" target="_blank" rel="noopener">Student check-in/out</a>
+                      <button type="button" class="ghost small" data-finalize="${event.id}" data-session="${session.id}">Finalize &amp; apply fines</button>
+                  </div>
+                </article>`).join("")}</div>`
+            : `<p class="meta">${event.attendance_starts_at && event.attendance_cutoff_at
+                ? `Check-in: ${escapeHtml(event.attendance_starts_at).replace("T", " ")} – ${escapeHtml(event.attendance_cutoff_at).replace("T", " ")}`
+                : "Student check-in is not scheduled."}</p>
+               <div class="actions">
+                 <button type="button" class="small" data-open-event="${event.id}">Take attendance</button>
+                 ${event.attendance_starts_at ? `<a class="ghost small" href="/events/${event.id}/check-in" target="_blank" rel="noopener">Student check-in</a>` : ""}
+               </div>`}
           <div class="actions">
-            <button type="button" class="small" data-open-event="${event.id}">Take attendance</button>
             <a class="ghost small" href="/events/${event.id}/student-lookup" target="_blank" rel="noopener">Student look-up</a>
+            <a class="ghost small" href="/reports/events/${event.id}" target="_blank" rel="noopener">Print report</a>
+            <button type="button" class="ghost small" data-add-session="${event.id}">Add session</button>
             <button class="ghost small danger" data-del-event="${event.id}">Delete</button>
           </div>
         </article>
@@ -238,11 +285,11 @@ async function loadSanctions() {
   document.getElementById("sanction-list").innerHTML = sanctions.length
     ? sanctions.map((row) => `
         <article class="item">
-          <h3>${row.full_name} <span class="pill ${row.status}">${row.status}</span></h3>
-          <p class="meta">${row.student_id} missed ${row.event_title} on ${row.event_date}</p>
+          <h3>${escapeHtml(row.full_name)} <span class="pill ${escapeHtml(row.status)}">${escapeHtml(row.status)}</span></h3>
+          <p class="meta">${escapeHtml(row.student_id)} missed ${escapeHtml(row.event_title)}${row.session_name ? ` · ${escapeHtml(row.session_name)}` : ""} on ${escapeHtml(row.event_date)}</p>
           <div class="amount-row">
-            <input type="number" min="0" step="0.01" value="${row.amount}" data-amount="${row.id}" />
-            <input type="text" value="${row.owner_note || ""}" placeholder="Owner note" data-note="${row.id}" />
+            <input type="number" min="0" step="0.01" value="${Number(row.amount).toFixed(2)}" data-amount="${row.id}" />
+            <input type="text" value="${escapeHtml(row.owner_note || "")}" placeholder="Owner note" data-note="${row.id}" />
             <button class="small" data-save-sanction="${row.id}">Save amount</button>
             ${row.status !== "paid" ? `<button class="small" data-pay-sanction="${row.id}">Mark paid</button>` : ""}
           </div>
@@ -251,16 +298,19 @@ async function loadSanctions() {
     : "<p class='lede'>No sanctions. Mark a student absent on an event to create one.</p>";
 }
 
-async function openAttendance(eventId) {
-  const data = await api("/api/events/" + eventId + "/attendance");
+async function openAttendance(eventId, sessionId = null) {
+  const query = sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : "";
+  const data = await api("/api/events/" + eventId + "/attendance" + query);
   currentAttendanceEventId = eventId;
+  currentAttendanceSessionId = data.session ? data.session.id : null;
   document.getElementById("attendance-box").classList.remove("hidden");
-  document.getElementById("attendance-title").textContent = data.event.title;
+  document.getElementById("attendance-title").textContent =
+    data.event.title + (data.session ? ` · ${data.session.session_name}` : "");
   document.getElementById("attendance-meta").textContent =
     data.event.event_date +
     (data.event.location ? " · " + data.event.location : "") +
-    (data.event.attendance_starts_at && data.event.attendance_cutoff_at
-      ? ` · Check-in ${data.event.attendance_starts_at.replace("T", " ")} – ${data.event.attendance_cutoff_at.replace("T", " ")}`
+    (data.session
+      ? ` · Check-in ${data.session.attendance_starts_at.replace("T", " ")} – ${data.session.attendance_cutoff_at.replace("T", " ")}`
       : "");
   const checkedInCount = data.students.filter(
     (student) => student.attendance_status === "present"
@@ -270,11 +320,11 @@ async function openAttendance(eventId) {
   document.getElementById("attendance-list").innerHTML = data.students.length
     ? data.students.map((student) => `
         <article class="item">
-          <h3>${student.full_name} ${student.attendance_status ? `<span class="pill ${student.attendance_status}">${student.attendance_status}</span>` : ""}</h3>
-          <p class="meta">${student.student_id} · ${student.course || "No course"}${student.marked_at ? ` · Recorded ${student.marked_at}` : ""}</p>
+          <h3>${escapeHtml(student.full_name)} ${student.attendance_status ? `<span class="pill ${escapeHtml(student.attendance_status)}">${escapeHtml(student.attendance_status)}</span>` : ""}</h3>
+          <p class="meta">${escapeHtml(student.student_id)} · ${escapeHtml(student.course || "No course")}${student.check_in_at ? ` · In ${escapeHtml(student.check_in_at)}` : ""}${student.check_out_at ? ` · Out ${escapeHtml(student.check_out_at)}` : ""}</p>
           <div class="actions">
-            <button class="small" data-mark="${student.id}" data-event="${eventId}" data-status="present">Present</button>
-            <button class="small danger" data-mark="${student.id}" data-event="${eventId}" data-status="absent">Absent / sanction</button>
+            <button class="small" data-mark="${student.id}" data-event="${eventId}" data-session="${currentAttendanceSessionId || ""}" data-status="present">Present</button>
+            <button class="small danger" data-mark="${student.id}" data-event="${eventId}" data-session="${currentAttendanceSessionId || ""}" data-status="absent">Absent / sanction</button>
           </div>
         </article>
       `).join("")
@@ -297,6 +347,42 @@ document.getElementById("event-form").addEventListener("submit", async (event) =
   }
 });
 
+const sessionForm = document.getElementById("session-form");
+sessionForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!currentSessionEventId) return;
+  try {
+    await api(`/api/events/${currentSessionEventId}/sessions`, {
+      method: "POST",
+      body: JSON.stringify(Object.fromEntries(new FormData(sessionForm))),
+    });
+    document.getElementById("session-form-box").classList.add("hidden");
+    sessionForm.reset();
+    showToast("Session added");
+    await loadEvents();
+  } catch (error) {
+    showToast(error.message);
+  }
+});
+
+const announcementForm = document.getElementById("announcement-form");
+if (announcementForm) {
+  announcementForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    try {
+      await api("/api/announcements", {
+        method: "POST",
+        body: JSON.stringify(Object.fromEntries(new FormData(announcementForm))),
+      });
+      announcementForm.reset();
+      showToast("Announcement published");
+      await loadAnnouncements();
+    } catch (error) {
+      showToast(error.message);
+    }
+  });
+}
+
 document.body.addEventListener("click", async (event) => {
   const target = event.target instanceof Element ? event.target.closest("button") : null;
   if (!target) return;
@@ -313,7 +399,19 @@ document.body.addEventListener("click", async (event) => {
       await refresh();
     }
     if (target.dataset.openEvent) {
-      await openAttendance(target.dataset.openEvent);
+      await openAttendance(target.dataset.openEvent, target.dataset.session || null);
+    }
+    if (target.dataset.addSession) {
+      currentSessionEventId = target.dataset.addSession;
+      document.getElementById("session-form-box").classList.remove("hidden");
+      document.getElementById("session-form-box").scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+    if (target.dataset.finalize) {
+      const eventId = target.dataset.finalize;
+      const sessionId = target.dataset.session;
+      const result = await api(`/api/events/${eventId}/sessions/${sessionId}/finalize`, { method: "POST" });
+      showToast(`Session finalized; ${result.newly_absent} students marked absent`);
+      await refresh();
     }
     if (target.dataset.accountSave) {
       const row = target.closest("[data-account-row]");
@@ -348,8 +446,12 @@ document.body.addEventListener("click", async (event) => {
     if (target.id === "close-attendance") {
       document.getElementById("attendance-box").classList.add("hidden");
     }
+    if (target.id === "cancel-session") {
+      document.getElementById("session-form-box").classList.add("hidden");
+      currentSessionEventId = null;
+    }
     if (target.id === "refresh-attendance" && currentAttendanceEventId) {
-      await openAttendance(currentAttendanceEventId);
+      await openAttendance(currentAttendanceEventId, currentAttendanceSessionId);
     }
     if (target.dataset.mark) {
       await api("/api/events/" + target.dataset.event + "/attendance", {
@@ -357,10 +459,11 @@ document.body.addEventListener("click", async (event) => {
         body: JSON.stringify({
           student_pk: Number(target.dataset.mark),
           status: target.dataset.status,
+          session_id: target.dataset.session ? Number(target.dataset.session) : null,
         }),
       });
       showToast(target.dataset.status === "absent" ? "Marked absent — sanction created" : "Marked present");
-      await openAttendance(target.dataset.event);
+      await openAttendance(target.dataset.event, target.dataset.session || null);
       await refresh();
     }
     if (target.dataset.saveSanction) {
@@ -390,7 +493,7 @@ document.body.addEventListener("click", async (event) => {
 });
 
 async function refresh() {
-  await Promise.all([loadStats(), loadEvents(), loadSanctions()]);
+  await Promise.all([loadStats(), loadEvents(), loadSanctions(), loadWeather()]);
   await loadStudents();
 }
 

@@ -16,16 +16,22 @@
       <span>Signed in as {{ username }} · {{ role|title }}</span>
       <a class="ghost" href="{{ url_for('profile') }}">My profile</a>
       <a class="ghost" href="{{ url_for('student_lookup_page') }}">Student lookup</a>
+      <a class="ghost" href="{{ url_for('event_report_index') }}">Reports</a>
       <a class="ghost" href="{{ url_for('logout') }}">Sign out</a>
     </div>
   </header>
 
   <section class="stats" id="stats"></section>
+  <section class="weather-card" id="weather-card" aria-live="polite">
+    <strong>Current weather</strong>
+    <span id="weather-details">Loading weather…</span>
+  </section>
 
   <nav class="tabs">
     <button data-tab="events" class="active">Events</button>
     <button data-tab="students">Students</button>
     <button data-tab="sanctions">Sanctions</button>
+    <button data-tab="announcements">Announcements</button>
     {% if role == "admin" %}<button data-tab="accounts">Accounts</button>{% endif %}
   </nav>
 
@@ -37,7 +43,9 @@
         <label>Date <input name="event_date" type="date" required /></label>
         <label>Attendance opens <input name="attendance_starts_at" type="datetime-local" required /></label>
         <label>Attendance cutoff <input name="attendance_cutoff_at" type="datetime-local" required /></label>
-        <p class="hint">Use the server's local time. Students can check in using their student ID and full name during this window.</p>
+        <label>First session name <input name="session_name" value="Main session" required /></label>
+        <label>Fine per absence in this session <input name="fine_amount" type="number" min="0" step="0.01" value="0" /></label>
+        <p class="hint">Use the server's local time. An absent student is assigned this session's fine. Students can check in and out during the session window.</p>
         <label>Location <input name="location" placeholder="Main hall" /></label>
         <label>Notes <textarea name="notes" rows="3" placeholder="Optional details"></textarea></label>
         <button type="submit">Save event</button>
@@ -59,6 +67,19 @@
       <p class="meta" id="attendance-count"></p>
       <div id="attendance-list" class="list"></div>
     </div>
+    <div id="session-form-box" class="card hidden">
+      <h2>Add event session</h2>
+      <form id="session-form" class="account-filters">
+        <label>Session name <input name="session_name" required /></label>
+        <label>Attendance opens <input name="attendance_starts_at" type="datetime-local" required /></label>
+        <label>Attendance cutoff <input name="attendance_cutoff_at" type="datetime-local" required /></label>
+        <label>Fine per absence <input name="fine_amount" type="number" min="0" step="0.01" value="0" required /></label>
+        <div class="actions">
+          <button type="submit">Add session</button>
+          <button type="button" class="ghost" id="cancel-session">Cancel</button>
+        </div>
+      </form>
+    </div>
   </section>
 
   <section id="panel-students" class="panel hidden">
@@ -67,7 +88,7 @@
       <p class="lede">Import a student roster or add students automatically when they check in. Imported students will appear in event attendance lists.</p>
       <form id="student-import-form" class="actions">
         <label>
-          Course for this student list
+          Program / course for this student list
           <select name="course" required>
             <option value="">Choose a course</option>
             <option value="BSIT">BSIT</option>
@@ -81,7 +102,7 @@
         </label>
         <button type="submit" class="import-button">Import student list</button>
       </form>
-      <p class="hint">Use the first worksheet with <strong>Student ID</strong> and <strong>Full Name</strong> columns. The selected course is assigned to every student, replacing any Course column values. IDs with leading zeros should be stored as text in Excel.</p>
+      <p class="hint">Use the first worksheet with <strong>Student ID</strong> and <strong>Full Name</strong> columns. Optional columns are <strong>Institute</strong> and <strong>Sex</strong> (male, female, or other). The selected program is assigned to every student. IDs with leading zeros should be stored as text in Excel.</p>
       <label>Show students for
         <select id="roster-event-select">
           <option value="">All students</option>
@@ -92,10 +113,25 @@
     </div>
   </section>
 
+  <section id="panel-announcements" class="panel hidden">
+    {% if role in ["admin", "officer"] %}
+    <form id="announcement-form" class="card">
+      <h2>Publish an announcement</h2>
+      <label>Title <input name="title" maxlength="255" required /></label>
+      <label>Message <textarea name="body" rows="4" maxlength="10000" required></textarea></label>
+      <button type="submit">Publish</button>
+    </form>
+    {% endif %}
+    <div class="card">
+      <h2>Recent announcements</h2>
+      <div id="announcement-list" class="list"></div>
+    </div>
+  </section>
+
   <section id="panel-sanctions" class="panel hidden">
     <div class="card">
       <h2>Sanctions for absences</h2>
-      <p class="lede">If a student is absent, set how much they must pay. Mark paid when they settle it.</p>
+      <p class="lede">Each session applies its configured fine to absent students. You can adjust the amount or mark it paid when settled.</p>
       <div id="sanction-list" class="list"></div>
     </div>
   </section>
@@ -115,7 +151,7 @@
         </label>
         <label>Username / student ID <input name="username" required /></label>
         <label>Full name <input name="full_name" required /></label>
-        <label>Program / course <input name="course" /></label>
+        <label>Program / course <input name="course" /><span class="hint">For an Adviser, enter the exact student program/course to scope their access.</span></label>
         <label>Temporary password <input name="password" type="password" minlength="8" required /></label>
         <button type="submit">Create active account</button>
       </form>

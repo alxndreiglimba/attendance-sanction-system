@@ -15,14 +15,23 @@
     <div class="topbar-actions">
       <span>Signed in as {{ username }} · Adviser</span>
       <a class="ghost" href="{{ url_for('profile') }}">My profile</a>
+      <a class="ghost" href="{{ url_for('event_report_index') }}">Reports</a>
       <a class="ghost" href="{{ url_for('logout') }}">Sign out</a>
     </div>
   </header>
   <main class="panel">
     <section class="card">
       <h2>Events</h2>
-      <p class="lede">View attendance records. Advisers cannot change attendance.</p>
+      <p class="lede">View read-only attendance for the program assigned to your Adviser account. Set your program in the account's Program / course field.</p>
       <div id="adviser-event-list" class="list"></div>
+    </section>
+    <section class="card">
+      <h2>Announcements</h2>
+      <div id="adviser-announcements" class="list"></div>
+    </section>
+    <section class="weather-card" aria-live="polite">
+      <strong>Current weather</strong>
+      <span id="adviser-weather">Loading weather…</span>
     </section>
     <section id="adviser-attendance" class="card hidden">
       <div class="row-between">
@@ -51,6 +60,25 @@
       if (!response.ok) throw new Error(data.error || "Request failed");
       return data;
     }
+
+    async function loadAnnouncements() {
+      const items = await api("/api/announcements");
+      document.getElementById("adviser-announcements").innerHTML = items.length
+        ? items.map((item) => `<article class="item"><h3>${escapeHtml(item.title)}</h3><p>${escapeHtml(item.body).replace(/\n/g, "<br>")}</p><p class="meta">Posted by ${escapeHtml(item.author)} · ${escapeHtml(item.created_at)}</p></article>`).join("")
+        : "<p class='lede'>No announcements have been published.</p>";
+    }
+
+    api("/api/weather").then((weather) => {
+      document.getElementById("adviser-weather").textContent =
+        `${weather.location}: ${weather.temperature}°C · humidity ${weather.humidity}%`;
+    }).catch((error) => {
+      document.getElementById("adviser-weather").textContent = error.message;
+    });
+
+    loadAnnouncements().catch((error) => {
+      toast.textContent = error.message;
+      toast.classList.remove("hidden");
+    });
 
     async function showAttendance(eventId) {
       const data = await api(`/api/events/${eventId}/attendance`);
@@ -92,6 +120,7 @@
               <h3>${escapeHtml(item.title)}</h3>
               <p class="meta">${escapeHtml(item.event_date)} · ${escapeHtml(item.location || "No location")} · Present ${Number(item.present_count) || 0} · Absent ${Number(item.absent_count) || 0}</p>
               <button type="button" class="small" data-event="${Number(item.id)}">View attendance</button>
+              <a class="ghost small" href="/reports/events/${Number(item.id)}" target="_blank" rel="noopener">Print report</a>
             </article>
           `).join("")
         : "<p class='lede'>No events yet.</p>";

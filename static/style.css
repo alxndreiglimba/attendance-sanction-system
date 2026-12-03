@@ -81,6 +81,20 @@ a { color: var(--accent-dark); }
   border-radius: 16px;
 }
 
+.weather-card {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  width: min(1100px, calc(100% - 2rem));
+  margin: 0.8rem auto 0;
+  padding: 0.8rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--card);
+  color: var(--muted);
+}
+.weather-card strong { color: var(--ink); }
+
 .stat {
   flex: 1;
   min-width: 140px;
@@ -200,6 +214,13 @@ button.import-button { padding: 0.25rem 0.55rem; }
   padding: 0.8rem 0.9rem;
 }
 
+.session-list { display: grid; gap: 0.45rem; margin-top: 0.6rem; }
+.session-item { border-left: 3px solid var(--accent); padding: 0.4rem 0.65rem; }
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+th, td { padding: 0.55rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { background: #e7efe9; }
+.profile-photo { width: 112px; height: 112px; border-radius: 50%; object-fit: cover; margin-bottom: 1rem; }
 .item h3 { margin: 0 0 0.25rem; font-size: 1rem; }
 .meta { color: var(--muted); font-size: 0.88rem; }
 
@@ -265,4 +286,14 @@ button:disabled {
   .split { grid-template-columns: 1fr; }
   .topbar { flex-direction: column; align-items: flex-start; }
   .stat { border-right: 0; border-bottom: 1px solid var(--line); }
+}
+
+@media print {
+  body { background: #fff; }
+  .topbar, .card { box-shadow: none; }
+  .no-print { display: none !important; }
+  .panel { width: 100%; margin: 0; }
+  .card { break-inside: avoid; border: 0; padding: 0.5rem 0; }
+  table { font-size: 8pt; }
+  th, td { padding: 4px; }
 }
