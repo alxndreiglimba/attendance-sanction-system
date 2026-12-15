@@ -9,17 +9,19 @@
 </head>
 <body data-role="{{ role }}">
   <header class="topbar">
-    <div class="dashboard-heading">
-      {% if profile_photo %}
-      <img class="dashboard-avatar" src="{{ url_for('static', filename=profile_photo) }}" alt="Profile photo for {{ username }}" />
-      {% endif %}
+    <div class="dashboard-brand">
+      <div class="account-identity">
+        {% if profile_photo %}
+        <img class="dashboard-avatar" src="{{ url_for('static', filename=profile_photo) }}" alt="Profile photo for {{ username }}" />
+        {% endif %}
+        <span>{{ username }} · {{ role|title }}</span>
+      </div>
       <div>
         <p class="eyebrow">{{ "Owner console" if role == "admin" else "Officer console" }}</p>
         <h1>Attendance &amp; sanctions</h1>
       </div>
     </div>
     <div class="topbar-actions">
-      <span>Signed in as {{ username }} · {{ role|title }}</span>
       <a class="ghost" href="{{ url_for('profile') }}">My profile</a>
       <a class="ghost" href="{{ url_for('student_lookup_page') }}">Student lookup</a>
       <a class="ghost" href="{{ url_for('event_report_index') }}">Reports</a>

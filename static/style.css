@@ -81,12 +81,24 @@ a { color: var(--accent-dark); }
   min-width: 0;
 }
 
+.dashboard-brand {
+  display: grid;
+  gap: 0.45rem;
+}
+
 .dashboard-avatar {
   width: 56px;
   height: 56px;
   flex: 0 0 56px;
   border-radius: 50%;
   object-fit: cover;
+}
+
+.account-identity {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  white-space: nowrap;
 }
 
 .stats {

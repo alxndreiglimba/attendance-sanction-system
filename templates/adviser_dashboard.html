@@ -9,17 +9,19 @@
 </head>
 <body data-program="{{ program|e }}">
   <header class="topbar">
-    <div class="dashboard-heading">
-      {% if profile_photo %}
-      <img class="dashboard-avatar" src="{{ url_for('static', filename=profile_photo) }}" alt="Profile photo for {{ username }}" />
-      {% endif %}
+    <div class="dashboard-brand">
+      <div class="account-identity">
+        {% if profile_photo %}
+        <img class="dashboard-avatar" src="{{ url_for('static', filename=profile_photo) }}" alt="Profile photo for {{ username }}" />
+        {% endif %}
+        <span>{{ username }} · Adviser</span>
+      </div>
       <div>
         <p class="eyebrow">Adviser dashboard</p>
         <h1>Attendance overview</h1>
       </div>
     </div>
     <div class="topbar-actions">
-      <span>Signed in as {{ username }} · Adviser</span>
       <a class="ghost" href="{{ url_for('profile') }}">My profile</a>
       <a class="ghost" href="{{ url_for('event_report_index') }}">Reports</a>
       <a class="ghost" href="{{ url_for('logout') }}">Sign out</a>
