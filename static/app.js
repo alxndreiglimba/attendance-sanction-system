@@ -1,5 +1,6 @@
 const toast = document.getElementById("toast");
 const isAdmin = document.body.dataset.role === "admin";
+const isOfficer = document.body.dataset.role === "officer";
 const canReviewAdviserRequests = ["admin", "officer"].includes(document.body.dataset.role);
 let currentAttendanceEventId = null;
 let currentAttendanceSessionId = null;
@@ -23,6 +24,16 @@ function escapeHtml(value) {
   const element = document.createElement("span");
   element.textContent = value == null ? "" : String(value);
   return element.innerHTML;
+}
+
+function escapeAttribute(value) {
+  return String(value == null ? "" : value).replace(/[&<>"']/g, (character) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    "\"": "&quot;",
+    "'": "&#39;",
+  })[character]);
 }
 
 async function api(url, options = {}) {
@@ -160,6 +171,7 @@ async function loadStudents(eventId = document.getElementById("roster-event-sele
             <th scope="col">Institute</th>
             <th scope="col">Sex</th>
             <th scope="col">Attendance</th>
+            ${isOfficer ? "<th scope='col'>Student record</th>" : ""}
             ${isAdmin ? "<th scope='col'>Action</th>" : ""}
           </tr>
         </thead>
@@ -172,6 +184,7 @@ async function loadStudents(eventId = document.getElementById("roster-event-sele
               <td>${escapeHtml(student.institute || "-")}</td>
               <td>${escapeHtml(student.sex ? student.sex[0].toUpperCase() + student.sex.slice(1) : "-")}</td>
               <td>${student.attendance_status ? `<span class="pill ${student.attendance_status}">${escapeHtml(student.attendance_status)}</span>${student.marked_at ? `<span class="meta"><br>${escapeHtml(student.marked_at)}</span>` : ""}` : '<span class="meta">No record</span>'}</td>
+              ${isOfficer ? `<td><button type="button" class="ghost small" data-student-qr="${escapeAttribute(student.student_id)}" data-student-name="${escapeAttribute(student.full_name)}">Show QR</button></td>` : ""}
               ${isAdmin ? `<td><button type="button" class="ghost small danger" data-del-student="${student.id}" aria-label="Remove ${escapeHtml(student.full_name)}">Remove</button></td>` : ""}
             </tr>
           `).join("")}
@@ -801,6 +814,27 @@ document.body.addEventListener("click", async (event) => {
       document.getElementById("session-form-box").classList.remove("hidden");
       document.getElementById("session-form-box").scrollIntoView({ behavior: "smooth", block: "start" });
     }
+    if (target.dataset.studentQr) {
+      const studentId = target.dataset.studentQr;
+      const qrPanel = document.getElementById("student-qr-panel");
+      const recordUrl = `/student/records/${encodeURIComponent(studentId)}`;
+      document.getElementById("student-qr-title").textContent =
+        `${target.dataset.studentName} · ${studentId}`;
+      const image = document.getElementById("student-qr-image");
+      image.alt = `QR code for ${target.dataset.studentName}'s student records`;
+      image.src = `/officer/students/${encodeURIComponent(studentId)}/qr.svg`;
+      document.getElementById("student-qr-record-link").href = recordUrl;
+      qrPanel.classList.remove("hidden");
+      qrPanel.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+    if (target.id === "close-student-qr") {
+      document.getElementById("student-qr-panel").classList.add("hidden");
+      document.getElementById("student-qr-image").removeAttribute("src");
+    }
+    if (target.id === "print-student-qr") {
+      document.body.classList.add("qr-printing");
+      window.print();
+    }
     if (target.dataset.finalize) {
       const eventId = target.dataset.finalize;
       const sessionId = target.dataset.session;
@@ -897,6 +931,10 @@ document.body.addEventListener("click", async (event) => {
   } finally {
     if (isBusyAction && target.isConnected) target.disabled = false;
   }
+});
+
+window.addEventListener("afterprint", () => {
+  document.body.classList.remove("qr-printing");
 });
 
 async function refresh() {

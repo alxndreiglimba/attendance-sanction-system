@@ -756,6 +756,79 @@ class WorksheetGapTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.get_json(), payload)
 
+    def test_only_officers_can_generate_student_record_qr_codes(self):
+        self.set_role("officer")
+        cursor = ScriptedCursor(fetchone_values=[{"id": 11}])
+        encoded_values = []
+        qr_code_class = system.qrcode.QRCode
+
+        class CapturingQRCode(qr_code_class):
+            def add_data(self, data, *args, **kwargs):
+                encoded_values.append(data)
+                return super().add_data(data, *args, **kwargs)
+
+        with patch.object(system, "get_db", return_value=(FakeDatabase(), cursor)), \
+                patch.object(system.qrcode, "QRCode", CapturingQRCode), \
+                patch.dict(system.app.config, {"STUDENT_RECORD_BASE_URL": "https://records.example"}):
+            response = self.client.get("/officer/students/ST-1/qr.svg")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.mimetype, "image/svg+xml")
+        self.assertIn(b"<svg", response.data)
+        self.assertEqual(response.headers["Cache-Control"], "private, no-store")
+        self.assertEqual(encoded_values, ["https://records.example/student/records/ST-1"])
+
+        self.set_role("admin")
+        with patch.object(system, "get_db") as get_db:
+            response = self.client.get("/officer/students/ST-1/qr.svg")
+
+        self.assertEqual(response.status_code, 403)
+        get_db.assert_not_called()
+
+    def test_student_record_qr_requires_matching_student_login_and_preserves_login_destination(self):
+        response = self.client.get("/student/records/ST-1")
+        self.assertEqual(response.status_code, 302)
+        self.assertIn("/login?next=", response.headers["Location"])
+        self.assertIn("/student/records/ST-1", response.headers["Location"])
+
+        self.set_role("student")
+        with self.client.session_transaction() as state:
+            state["username"] = "ST-1"
+        response = self.client.get("/student/records/ST-1")
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(response.headers["Location"].endswith("/student/dashboard"))
+
+        response = self.client.get("/student/records/ST-2")
+        self.assertEqual(response.status_code, 403)
+
+    def test_login_redirect_target_rejects_external_urls(self):
+        self.assertEqual(system.safe_local_redirect("https://example.com/"), None)
+        self.assertEqual(system.safe_local_redirect("//example.com/"), None)
+        self.assertEqual(system.safe_local_redirect("///example.com/"), None)
+        self.assertEqual(system.safe_local_redirect("/\\example.com/"), None)
+        self.assertEqual(system.safe_local_redirect("/student/records/ST-1"), "/student/records/ST-1")
+
+    def test_successful_student_login_returns_to_qr_record_destination(self):
+        cursor = ScriptedCursor(fetchone_values=[{
+            "id": 101,
+            "username": "ST-1",
+            "password_hash": generate_password_hash("student-password"),
+            "role": "student",
+            "is_active": 1,
+        }])
+        with patch.object(system, "get_db", return_value=(FakeDatabase(), cursor)):
+            response = self.client.post(
+                "/login",
+                data={
+                    "username": "ST-1",
+                    "password": "student-password",
+                    "next": "/student/records/ST-1",
+                },
+            )
+
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(response.headers["Location"].endswith("/student/records/ST-1"))
+
     def test_adviser_cannot_change_assigned_program_from_profile(self):
         self.set_role("adviser")
         user = {

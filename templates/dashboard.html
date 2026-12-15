@@ -167,6 +167,24 @@
     </div>
   </section>
 
+  {% if role == "officer" %}
+  <section id="student-qr-panel" class="card student-qr-panel hidden" aria-live="polite">
+    <div class="row-between">
+      <div>
+        <p class="eyebrow">Student record QR</p>
+        <h2 id="student-qr-title"></h2>
+      </div>
+      <div class="actions">
+        <button type="button" class="small" id="print-student-qr">Print QR</button>
+        <button type="button" class="ghost small" id="close-student-qr">Close</button>
+      </div>
+    </div>
+    <img id="student-qr-image" class="student-qr-image" alt="" />
+    <p class="lede">The student needs an active account with the matching student ID. After signing in, they see only their own attendance and sanction records.</p>
+    <a id="student-qr-record-link" class="ghost small" href="#">Open student record page</a>
+  </section>
+  {% endif %}
+
   <section id="panel-announcements" class="panel hidden">
     {% if role in ["admin", "officer"] %}
     <form id="announcement-form" class="card">

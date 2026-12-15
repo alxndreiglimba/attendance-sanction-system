@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta
 from functools import lru_cache, wraps
+from io import BytesIO
 import json
 import math
 import os
@@ -18,7 +19,9 @@ from mysql.connector import Error
 from openpyxl import load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
 
-from flask import Flask, abort, g, jsonify, redirect, render_template, request, session, url_for
+from flask import Flask, Response, abort, g, jsonify, redirect, render_template, request, session, url_for
+import qrcode
+from qrcode.image.svg import SvgPathImage
 from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.utils import secure_filename
 
@@ -59,6 +62,7 @@ app.config["PROFILE_UPLOAD_FOLDER"] = APP_DIR / "static" / "uploads" / "profiles
 app.config["WEATHER_LATITUDE"] = float(os.environ.get("WEATHER_LATITUDE", "14.5995"))
 app.config["WEATHER_LONGITUDE"] = float(os.environ.get("WEATHER_LONGITUDE", "120.9842"))
 app.config["WEATHER_LOCATION_NAME"] = os.environ.get("WEATHER_LOCATION_NAME", "Manila")
+app.config["STUDENT_RECORD_BASE_URL"] = os.environ.get("STUDENT_RECORD_BASE_URL", "").strip()
 
 # MySQL Database Configuration for Laragon
 DB_HOST = os.environ.get("DB_HOST", "127.0.0.1")
@@ -450,7 +454,7 @@ def roles_required(*allowed_roles):
             if not session.get("user_id"):
                 if request.path.startswith("/api/"):
                     return jsonify({"error": "Login required"}), 401
-                return redirect(url_for("login"))
+                return redirect(url_for("login", next=request.full_path))
             if session.get("role") not in allowed_roles:
                 if request.path.startswith("/api/"):
                     return jsonify({"error": "You do not have permission to do this."}), 403
@@ -466,10 +470,24 @@ def authenticated_required(view):
     @wraps(view)
     def wrapped(*args, **kwargs):
         if not session.get("user_id"):
-            return redirect(url_for("login"))
+            return redirect(url_for("login", next=request.full_path))
         return view(*args, **kwargs)
 
     return wrapped
+
+
+def safe_local_redirect(target):
+    if not target:
+        return None
+    if target.startswith("//") or "\\" in target or any(ord(char) < 32 for char in target):
+        return None
+    try:
+        parsed = urllib.parse.urlsplit(target)
+    except ValueError:
+        return None
+    if parsed.scheme or parsed.netloc or not parsed.path.startswith("/") or parsed.path.startswith("//"):
+        return None
+    return target
 
 
 def now_iso():
@@ -717,7 +735,11 @@ def home():
 
 @app.route("/login", methods=["GET", "POST"])
 def login():
+    next_url = request.form.get("next") if request.method == "POST" else request.args.get("next")
+    next_url = safe_local_redirect(next_url)
     if session.get("user_id"):
+        if next_url:
+            return redirect(next_url)
         return redirect(url_for("role_dashboard"))
 
     error = None
@@ -733,6 +755,7 @@ def login():
             return render_template(
                 "login.html",
                 error=f"Too many failed attempts. Try again in {FAILED_LOGIN_WINDOW_SECONDS // 60} minutes.",
+                next_url=next_url,
             )
         db, cursor = get_db()
         
@@ -748,13 +771,15 @@ def login():
             session["username"] = user["username"]
             session["role"] = user["role"]
             session.permanent = request.form.get("remember_me") == "on"
+            if next_url:
+                return redirect(next_url)
             return redirect(url_for("role_dashboard"))
                 
         elif error is None:
             error = "Invalid username or password."
             attempts.append(time.time())
             failed_logins[rate_key] = attempts
-    return render_template("login.html", error=error)
+    return render_template("login.html", error=error, next_url=next_url)
 
 
 @app.route("/register", methods=["GET", "POST"])
@@ -888,6 +913,59 @@ def student_lookup_page():
         student=None,
         student_id=request.args.get("student_id", "").strip(),
     )
+
+
+@app.get("/student/records/<student_id>")
+@roles_required("student")
+def student_qr_records(student_id):
+    if student_id != session.get("username"):
+        abort(403)
+    return redirect(url_for("student_dashboard"))
+
+
+@app.get("/officer/students/<student_id>/qr.svg")
+@roles_required("officer")
+def officer_student_qr(student_id):
+    _, cursor = get_db()
+    cursor.execute(
+        "SELECT id FROM students WHERE student_id = %s",
+        (student_id,),
+    )
+    if cursor.fetchone() is None:
+        abort(404)
+
+    configured_base = app.config["STUDENT_RECORD_BASE_URL"]
+    if configured_base:
+        parsed_base = urllib.parse.urlsplit(configured_base)
+        if (
+            parsed_base.scheme not in ("http", "https")
+            or not parsed_base.netloc
+            or parsed_base.path not in ("", "/")
+            or parsed_base.query
+            or parsed_base.fragment
+            or parsed_base.username
+            or parsed_base.password
+        ):
+            app.logger.error("STUDENT_RECORD_BASE_URL must be an HTTP(S) origin without a path.")
+            return jsonify({"error": "Student QR links are not configured correctly."}), 500
+        base_url = configured_base.rstrip("/")
+    else:
+        base_url = request.url_root.rstrip("/")
+
+    record_url = base_url + url_for("student_qr_records", student_id=student_id)
+    qr_code = qrcode.QRCode(
+        version=None,
+        error_correction=qrcode.constants.ERROR_CORRECT_M,
+        box_size=8,
+        border=4,
+    )
+    qr_code.add_data(record_url)
+    qr_code.make(fit=True)
+    image = qr_code.make_image(image_factory=SvgPathImage)
+    response = Response(image.to_string(), mimetype="image/svg+xml")
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
 
 
 @app.route("/profile", methods=["GET", "POST"])

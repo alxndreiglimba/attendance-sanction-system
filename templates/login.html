@@ -17,6 +17,7 @@
     {% endif %}
     <form method="post">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
+      {% if next_url %}<input type="hidden" name="next" value="{{ next_url }}" />{% endif %}
       <label>
         Username
         <input type="text" name="username" required autofocus />

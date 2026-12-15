@@ -221,6 +221,8 @@ table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
 th, td { padding: 0.55rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
 th { background: #e7efe9; }
 .profile-photo { width: 112px; height: 112px; border-radius: 50%; object-fit: cover; margin-bottom: 1rem; }
+.student-qr-panel { width: min(520px, calc(100% - 2rem)); margin: 1rem auto; }
+.student-qr-image { display: block; width: min(300px, 75vw); height: auto; margin: 1rem auto; }
 .item h3 { margin: 0 0 0.25rem; font-size: 1rem; }
 .meta { color: var(--muted); font-size: 0.88rem; }
 
@@ -457,4 +459,16 @@ button:disabled {
   .card { break-inside: avoid; border: 0; padding: 0.5rem 0; }
   table { font-size: 8pt; }
   th, td { padding: 4px; }
+  body.qr-printing > *:not(#student-qr-panel) { display: none !important; }
+  body.qr-printing #student-qr-panel {
+    display: block !important;
+    width: 100%;
+    margin: 0;
+    border: 0;
+    text-align: center;
+  }
+  body.qr-printing #student-qr-panel .row-between { justify-content: center; }
+  body.qr-printing #student-qr-panel .actions,
+  body.qr-printing #student-qr-panel a { display: none !important; }
+  body.qr-printing .student-qr-image { width: 65mm; height: 65mm; }
 }
