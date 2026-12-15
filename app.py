@@ -5,6 +5,7 @@ import math
 import os
 from pathlib import Path
 import re
+import secrets
 import time
 import urllib.error
 import urllib.parse
@@ -22,23 +23,52 @@ from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.utils import secure_filename
 
 APP_DIR = Path(__file__).resolve().parent
-DEFAULT_OWNER_USERNAME = "alexandrei"
-DEFAULT_OWNER_PASSWORD = "galimba@123"
+DEFAULT_OWNER_USERNAME = os.environ.get("DEFAULT_OWNER_USERNAME", "alexandrei")
+DEFAULT_OWNER_PASSWORD = os.environ.get("DEFAULT_OWNER_PASSWORD", "change-me-now")
+
+
+def load_secret_key():
+    configured_key = os.environ.get("SECRET_KEY")
+    if configured_key:
+        return configured_key
+
+    key_path = APP_DIR / "data" / ".flask_secret_key"
+    key_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        key = key_path.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        key = secrets.token_hex(32)
+        try:
+            with key_path.open("x", encoding="utf-8") as key_file:
+                key_file.write(key)
+        except FileExistsError:
+            key = key_path.read_text(encoding="utf-8").strip()
+    if not key:
+        raise RuntimeError(f"Flask secret key file is empty: {key_path}")
+    return key
+
 
 app = Flask(__name__)
-app.config["SECRET_KEY"] = "change-this-secret-key-before-sharing-publicly"
+app.config["SECRET_KEY"] = load_secret_key()
 app.config["MAX_CONTENT_LENGTH"] = 10 * 1024 * 1024
 app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(days=30)
+app.config["SESSION_COOKIE_HTTPONLY"] = True
+app.config["SESSION_COOKIE_SAMESITE"] = os.environ.get("SESSION_COOKIE_SAMESITE", "Lax")
+app.config["SESSION_COOKIE_SECURE"] = os.environ.get("SESSION_COOKIE_SECURE", "").strip().lower() in ("1", "true", "yes")
 app.config["PROFILE_UPLOAD_FOLDER"] = APP_DIR / "static" / "uploads" / "profiles"
 app.config["WEATHER_LATITUDE"] = float(os.environ.get("WEATHER_LATITUDE", "14.5995"))
 app.config["WEATHER_LONGITUDE"] = float(os.environ.get("WEATHER_LONGITUDE", "120.9842"))
 app.config["WEATHER_LOCATION_NAME"] = os.environ.get("WEATHER_LOCATION_NAME", "Manila")
 
 # MySQL Database Configuration for Laragon
-DB_HOST = "127.0.0.1"
-DB_USER = "root"
-DB_PASSWORD = "1234"
-DB_NAME = "ssg_db"
+DB_HOST = os.environ.get("DB_HOST", "127.0.0.1")
+DB_USER = os.environ.get("DB_USER", "root")
+DB_PASSWORD = os.environ.get("DB_PASSWORD", "1234")
+DB_NAME = os.environ.get("DB_NAME", "ssg_db")
+
+FAILED_LOGIN_WINDOW_SECONDS = int(os.environ.get("FAILED_LOGIN_WINDOW_SECONDS", "900"))
+FAILED_LOGIN_MAX_ATTEMPTS = int(os.environ.get("FAILED_LOGIN_MAX_ATTEMPTS", "5"))
+failed_logins = {}
 
 def init_database():
     """ Automatically creates the ssg_db database if it doesn't exist """
@@ -122,7 +152,9 @@ def init_db():
             attendance_starts_at VARCHAR(255),
             attendance_cutoff_at VARCHAR(255),
             fine_amount DECIMAL(10, 2) NOT NULL DEFAULT 0,
-            created_at VARCHAR(255) NOT NULL
+            created_at VARCHAR(255) NOT NULL,
+            assigned_officer_id INT NULL,
+            FOREIGN KEY(assigned_officer_id) REFERENCES users(id) ON DELETE SET NULL
         )
         """
     )
@@ -135,6 +167,7 @@ def init_db():
             attendance_starts_at VARCHAR(255) NOT NULL,
             attendance_cutoff_at VARCHAR(255) NOT NULL,
             fine_amount DECIMAL(10, 2) NOT NULL DEFAULT 0,
+            finalized_at VARCHAR(255) NULL,
             created_at VARCHAR(255) NOT NULL,
             UNIQUE KEY uq_event_session_name (event_id, session_name),
             FOREIGN KEY(event_id) REFERENCES events(id) ON DELETE CASCADE
@@ -168,6 +201,7 @@ def init_db():
             status VARCHAR(50) NOT NULL CHECK(status IN ('pending', 'set', 'paid')) DEFAULT 'pending',
             owner_note TEXT NOT NULL,
             updated_at VARCHAR(255) NOT NULL,
+            updated_by INT NULL,
             FOREIGN KEY(attendance_id) REFERENCES attendance(id) ON DELETE CASCADE
         )
         """
@@ -189,6 +223,45 @@ def init_db():
         CREATE TABLE IF NOT EXISTS system_migrations (
             migration_name VARCHAR(100) PRIMARY KEY,
             applied_at VARCHAR(255) NOT NULL
+        )
+        """
+    )
+    cursor.execute(
+        """
+        CREATE TABLE IF NOT EXISTS audit_log (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            actor_id INT NULL,
+            action VARCHAR(100) NOT NULL,
+            entity_type VARCHAR(100) NOT NULL,
+            entity_id INT NULL,
+            details TEXT NOT NULL,
+            created_at VARCHAR(255) NOT NULL,
+            FOREIGN KEY(actor_id) REFERENCES users(id) ON DELETE SET NULL
+        )
+        """
+    )
+    cursor.execute(
+        """
+        CREATE TABLE IF NOT EXISTS attendance_correction_requests (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            event_id INT NOT NULL,
+            session_id INT NULL,
+            student_id INT NOT NULL,
+            requester_id INT NOT NULL,
+            current_status VARCHAR(20) NULL,
+            requested_status VARCHAR(20) NOT NULL,
+            reason TEXT NOT NULL,
+            status VARCHAR(20) NOT NULL DEFAULT 'pending',
+            reviewer_id INT NULL,
+            reviewer_note TEXT NOT NULL,
+            created_at VARCHAR(255) NOT NULL,
+            reviewed_at VARCHAR(255) NULL,
+            INDEX idx_correction_status_created (status, created_at),
+            FOREIGN KEY(event_id) REFERENCES events(id) ON DELETE CASCADE,
+            FOREIGN KEY(session_id) REFERENCES event_sessions(id) ON DELETE CASCADE,
+            FOREIGN KEY(student_id) REFERENCES students(id) ON DELETE CASCADE,
+            FOREIGN KEY(requester_id) REFERENCES users(id) ON DELETE CASCADE,
+            FOREIGN KEY(reviewer_id) REFERENCES users(id) ON DELETE SET NULL
         )
         """
     )
@@ -244,6 +317,10 @@ def init_db():
         },
         "events": {
             "fine_amount": "DECIMAL(10, 2) NOT NULL DEFAULT 0",
+            "assigned_officer_id": "INT NULL",
+        },
+        "event_sessions": {
+            "finalized_at": "VARCHAR(255) NULL",
         },
         "attendance": {
             "session_id": "INT NULL",
@@ -253,6 +330,9 @@ def init_db():
         "users": {
             "profile_photo": "VARCHAR(500) NULL",
         },
+        "sanctions": {
+            "updated_by": "INT NULL",
+        },
     }
     for table_name, columns in column_migrations.items():
         for column_name, definition in columns.items():
@@ -261,6 +341,22 @@ def init_db():
                 cursor.execute(
                     f"ALTER TABLE `{table_name}` ADD COLUMN `{column_name}` {definition}"
                 )
+
+    cursor.execute(
+        """
+        SELECT CONSTRAINT_NAME FROM information_schema.KEY_COLUMN_USAGE
+        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'events'
+          AND COLUMN_NAME = 'assigned_officer_id' AND REFERENCED_TABLE_NAME = 'users'
+        """
+    )
+    if not cursor.fetchone():
+        cursor.execute(
+            """
+            ALTER TABLE events
+            ADD CONSTRAINT fk_events_assigned_officer
+            FOREIGN KEY (assigned_officer_id) REFERENCES users(id) ON DELETE SET NULL
+            """
+        )
 
     cursor.execute("SHOW INDEX FROM attendance")
     attendance_indexes = {}
@@ -388,6 +484,62 @@ def adviser_program(cursor):
     return (adviser or {}).get("course", "").strip()
 
 
+def event_assignment_filter(alias="e"):
+    if session.get("role") != "officer":
+        return "", ()
+    return (
+        f" AND ({alias}.assigned_officer_id = %s OR {alias}.assigned_officer_id IS NULL)",
+        (session["user_id"],),
+    )
+
+
+def can_access_event_assignment(event):
+    return (
+        session.get("role") != "officer"
+        or event.get("assigned_officer_id") is None
+        or event.get("assigned_officer_id") == session.get("user_id")
+    )
+
+
+def record_audit(cursor, action, entity_type, entity_id, details):
+    cursor.execute(
+        """
+        INSERT INTO audit_log (actor_id, action, entity_type, entity_id, details, created_at)
+        VALUES (%s, %s, %s, %s, %s, %s)
+        """,
+        (
+            session.get("user_id"),
+            action,
+            entity_type,
+            entity_id,
+            json.dumps(details),
+            now_iso(),
+        ),
+    )
+
+
+def unassign_officer_events(cursor, officer_id, reason):
+    cursor.execute(
+        "SELECT id FROM events WHERE assigned_officer_id = %s",
+        (officer_id,),
+    )
+    event_ids = [row["id"] for row in cursor.fetchall()]
+    if not event_ids:
+        return
+    cursor.execute(
+        "UPDATE events SET assigned_officer_id = NULL WHERE assigned_officer_id = %s",
+        (officer_id,),
+    )
+    for event_id in event_ids:
+        record_audit(
+            cursor,
+            "unassigned",
+            "event",
+            event_id,
+            {"previous_officer_id": officer_id, "reason": reason},
+        )
+
+
 @lru_cache(maxsize=3)
 def fetch_weather(latitude, longitude, location_name, cache_bucket):
     del cache_bucket
@@ -502,6 +654,39 @@ def parse_student_workbook(file_storage):
         workbook.close()
 
 
+def csrf_token():
+    token = session.get("_csrf_token")
+    if not token:
+        token = secrets.token_hex(32)
+        session["_csrf_token"] = token
+    return token
+
+
+@app.context_processor
+def inject_csrf_token():
+    return {"csrf_token": csrf_token}
+
+
+@app.context_processor
+def inject_static_asset_version():
+    def static_asset_version(filename):
+        return str((Path(app.static_folder) / filename).stat().st_mtime_ns)
+
+    return {"static_asset_version": static_asset_version}
+
+
+@app.before_request
+def validate_csrf():
+    if app.testing or request.method in ("GET", "HEAD", "OPTIONS"):
+        return None
+    supplied = request.headers.get("X-CSRF-Token") or request.form.get("csrf_token")
+    if not supplied or not secrets.compare_digest(supplied, session.get("_csrf_token", "")):
+        if request.path.startswith("/api/"):
+            return jsonify({"error": "Invalid or missing CSRF token."}), 403
+        abort(403)
+    return None
+
+
 @app.before_request
 def ensure_db():
     init_db()
@@ -539,6 +724,16 @@ def login():
     if request.method == "POST":
         username = request.form.get("username", "").strip()
         password = request.form.get("password", "")
+        rate_key = f"{request.remote_addr}:{username.casefold()}"
+        attempts = [
+            timestamp for timestamp in failed_logins.get(rate_key, [])
+            if time.time() - timestamp < FAILED_LOGIN_WINDOW_SECONDS
+        ]
+        if len(attempts) >= FAILED_LOGIN_MAX_ATTEMPTS:
+            return render_template(
+                "login.html",
+                error=f"Too many failed attempts. Try again in {FAILED_LOGIN_WINDOW_SECONDS // 60} minutes.",
+            )
         db, cursor = get_db()
         
         cursor.execute("SELECT * FROM users WHERE username = %s", (username,))
@@ -547,6 +742,7 @@ def login():
         if user and not user["is_active"]:
             error = "Your account is waiting for administrator approval."
         elif user and check_password_hash(user["password_hash"], password):
+            failed_logins.pop(rate_key, None)
             session.clear()
             session["user_id"] = user["id"]
             session["username"] = user["username"]
@@ -556,6 +752,8 @@ def login():
                 
         elif error is None:
             error = "Invalid username or password."
+            attempts.append(time.time())
+            failed_logins[rate_key] = attempts
     return render_template("login.html", error=error)
 
 
@@ -635,13 +833,33 @@ def officer_dashboard():
 @app.route("/adviser/dashboard")
 @roles_required("adviser")
 def adviser_dashboard():
-    return render_template("adviser_dashboard.html", username=session.get("username"), role="adviser")
+    _, cursor = get_db()
+    return render_template(
+        "adviser_dashboard.html",
+        username=session.get("username"),
+        role="adviser",
+        program=adviser_program(cursor) or "",
+    )
 
 
 @app.route("/student/dashboard")
 @roles_required("student")
 def student_dashboard():
-    return redirect(url_for("student_lookup_page"))
+    _, cursor = get_db()
+    cursor.execute(
+        "SELECT full_name, course FROM users WHERE id = %s",
+        (session["user_id"],),
+    )
+    student = cursor.fetchone()
+    if student is None:
+        session.clear()
+        return redirect(url_for("login"))
+    return render_template(
+        "student_lookup.html",
+        is_student=True,
+        student=student,
+        student_id=session.get("username", ""),
+    )
 
 
 @app.route("/role-dashboard")
@@ -660,11 +878,16 @@ def role_dashboard():
     return redirect(url_for(endpoint))
 
 @app.route("/student-lookup")
-@roles_required("admin", "student")
+@roles_required("admin", "officer", "student")
 def student_lookup_page():
-    is_student = session.get("role") == "student"
-    student_id = session.get("username", "") if is_student else request.args.get("student_id", "").strip()
-    return render_template("student_lookup.html", student_id=student_id, is_student=is_student)
+    if session.get("role") == "student":
+        return redirect(url_for("student_dashboard"))
+    return render_template(
+        "student_lookup.html",
+        is_student=False,
+        student=None,
+        student_id=request.args.get("student_id", "").strip(),
+    )
 
 
 @app.route("/profile", methods=["GET", "POST"])
@@ -891,6 +1114,8 @@ def edit_account(user_id):
             "UPDATE users SET username = %s, full_name = %s, course = %s, role = %s WHERE id = %s",
             (username, full_name, course, role, user_id),
         )
+        if current["role"] == "officer" and role != "officer":
+            unassign_officer_events(cursor, user_id, "Officer role changed")
         if current["role"] == "student" and role == "student":
             cursor.execute(
                 "SELECT id FROM students WHERE student_id = %s",
@@ -950,6 +1175,8 @@ def set_account_activation(user_id):
         if cursor.fetchone()["n"] <= 1:
             return jsonify({"error": "You cannot deactivate the last active administrator."}), 409
     cursor.execute("UPDATE users SET is_active = %s WHERE id = %s", (is_active, user_id))
+    if user["role"] == "officer" and not is_active:
+        unassign_officer_events(cursor, user_id, "Officer account deactivated")
     db.commit()
     if user_id == session.get("user_id") and not is_active:
         session.clear()
@@ -970,6 +1197,8 @@ def delete_account(user_id):
         cursor.execute("SELECT COUNT(*) AS n FROM users WHERE role = 'admin' AND is_active = TRUE")
         if cursor.fetchone()["n"] <= 1:
             return jsonify({"error": "You cannot delete the last active administrator."}), 409
+    if user["role"] == "officer":
+        unassign_officer_events(cursor, user_id, "Officer account deleted")
     cursor.execute("DELETE FROM users WHERE id = %s", (user_id,))
     db.commit()
     return jsonify({"ok": True})
@@ -995,6 +1224,8 @@ def update_user_role(user_id):
         if cursor.fetchone()["n"] <= 1:
             return jsonify({"error": "You cannot demote the last active administrator."}), 409
     cursor.execute("UPDATE users SET role = %s WHERE id = %s", (new_role, user_id))
+    if user["role"] == "officer" and new_role != "officer":
+        unassign_officer_events(cursor, user_id, "Officer role changed")
     if new_role == "student":
         cursor.execute(
             """
@@ -1022,24 +1253,54 @@ def stats():
     cursor.execute(f"SELECT COUNT(*) AS n FROM students {student_scope}", student_params)
     students_count = cursor.fetchone()["n"]
     
-    cursor.execute("SELECT COUNT(*) AS n FROM events")
+    event_filter, event_params = event_assignment_filter("e")
+    if session.get("role") == "adviser":
+        cursor.execute(
+            """
+            SELECT COUNT(DISTINCT e.id) AS n
+            FROM events e
+            JOIN attendance a ON a.event_id = e.id
+            JOIN students s ON s.id = a.student_id
+            WHERE s.course = %s
+            """,
+            (program,),
+        )
+    else:
+        cursor.execute(
+            f"SELECT COUNT(*) AS n FROM events e WHERE 1 = 1 {event_filter}",
+            event_params,
+        )
     events_count = cursor.fetchone()["n"]
-    
-    sanction_scope = (
-        "JOIN attendance a ON a.id = san.attendance_id JOIN students s ON s.id = a.student_id WHERE san.status != 'paid' AND s.course = %s"
-        if session.get("role") == "adviser"
-        else "WHERE san.status != 'paid'"
-    )
-    sanction_params = (program,) if session.get("role") == "adviser" else ()
-    cursor.execute(f"SELECT COUNT(*) AS n FROM sanctions san {sanction_scope}", sanction_params)
-    unpaid_count = cursor.fetchone()["n"]
-    
-    cursor.execute(
-        f"SELECT COALESCE(SUM(san.amount), 0) AS n FROM sanctions san {sanction_scope}",
-        sanction_params,
-    )
-    unpaid_total = cursor.fetchone()["n"]
-    
+
+    if session.get("role") == "adviser":
+        unpaid_count = 0
+        unpaid_total = 0
+    else:
+        sanction_filters = ["san.status != 'paid'"]
+        sanction_params = []
+        if session.get("role") == "officer":
+            sanction_filters.append(
+                "(e.assigned_officer_id = %s OR e.assigned_officer_id IS NULL)"
+            )
+            sanction_params.append(session["user_id"])
+        sanction_from = """
+            FROM sanctions san
+            JOIN attendance a ON a.id = san.attendance_id
+            JOIN students s ON s.id = a.student_id
+            JOIN events e ON e.id = a.event_id
+        """
+        sanction_scope = "WHERE " + " AND ".join(sanction_filters)
+        cursor.execute(
+            f"SELECT COUNT(*) AS n {sanction_from} {sanction_scope}",
+            tuple(sanction_params),
+        )
+        unpaid_count = cursor.fetchone()["n"]
+        cursor.execute(
+            f"SELECT COALESCE(SUM(san.amount), 0) AS n {sanction_from} {sanction_scope}",
+            tuple(sanction_params),
+        )
+        unpaid_total = cursor.fetchone()["n"]
+
     return jsonify(
         {
             "students": students_count,
@@ -1048,6 +1309,21 @@ def stats():
             "unpaid_total": unpaid_total,
         }
     )
+
+
+@app.get("/api/officers")
+@roles_required("admin")
+def list_officers():
+    _, cursor = get_db()
+    cursor.execute(
+        """
+        SELECT id, username, full_name
+        FROM users
+        WHERE role = 'officer' AND is_active = TRUE
+        ORDER BY full_name, username
+        """
+    )
+    return jsonify([dict(row) for row in cursor.fetchall()])
 
 
 @app.get("/api/weather")
@@ -1103,7 +1379,30 @@ def create_announcement():
 @roles_required("admin", "officer", "adviser")
 def event_report_index():
     _, cursor = get_db()
-    cursor.execute("SELECT id, title, event_date, location FROM events ORDER BY event_date DESC, id DESC")
+    event_filter, event_params = event_assignment_filter("e")
+    adviser_filter = ""
+    adviser_params = ()
+    if session.get("role") == "adviser":
+        program = adviser_program(cursor)
+        if not program:
+            return render_template("reports.html", events=[])
+        adviser_filter = """
+            AND EXISTS (
+                SELECT 1 FROM attendance a
+                JOIN students s ON s.id = a.student_id
+                WHERE a.event_id = e.id AND s.course = %s
+            )
+        """
+        adviser_params = (program,)
+    cursor.execute(
+        f"""
+        SELECT e.id, e.title, e.event_date, e.location
+        FROM events e
+        WHERE 1 = 1 {event_filter} {adviser_filter}
+        ORDER BY e.event_date DESC, e.id DESC
+        """,
+        event_params + adviser_params,
+    )
     events = [dict(row) for row in cursor.fetchall()]
     return render_template("reports.html", events=events)
 
@@ -1112,74 +1411,493 @@ def event_report_index():
 @roles_required("admin", "officer", "adviser")
 def event_report(event_id):
     _, cursor = get_db()
-    cursor.execute("SELECT * FROM events WHERE id = %s", (event_id,))
+    event_fields = (
+        "id, title, event_date, location"
+        if session.get("role") == "adviser"
+        else "*"
+    )
+    cursor.execute(f"SELECT {event_fields} FROM events WHERE id = %s", (event_id,))
     event = cursor.fetchone()
     if event is None:
         abort(404)
     event = dict(event)
+    if not can_access_event_assignment(event):
+        abort(404)
     program = adviser_program(cursor)
     if session.get("role") == "adviser" and not program:
-        return render_template("event_report.html", event=event, summary=[], records=[], sessions=[])
+        abort(404)
+    if session.get("role") == "adviser":
+        cursor.execute(
+            """
+            SELECT 1
+            FROM attendance a
+            JOIN students s ON s.id = a.student_id
+            WHERE a.event_id = %s AND s.course = %s
+            LIMIT 1
+            """,
+            (event_id, program),
+        )
+        if cursor.fetchone() is None:
+            abort(404)
     adviser_filter = "AND s.course = %s" if session.get("role") == "adviser" else ""
     filter_values = [event_id]
     if session.get("role") == "adviser":
         filter_values.append(program)
-    cursor.execute(
-        f"""
-        SELECT COALESCE(NULLIF(s.institute, ''), 'Not specified') AS institute,
-               COALESCE(NULLIF(s.course, ''), 'Not specified') AS program,
-               COALESCE(NULLIF(s.sex, ''), 'Not specified') AS sex,
-               COUNT(DISTINCT s.id) AS student_count,
-               SUM(CASE WHEN a.status = 'present' THEN 1 ELSE 0 END) AS present_count,
-               SUM(CASE WHEN a.status = 'absent' THEN 1 ELSE 0 END) AS absent_count,
-               COALESCE(SUM(san.amount), 0) AS fine_total
-        FROM students s
-        LEFT JOIN attendance a ON a.student_id = s.id AND a.event_id = %s
-        LEFT JOIN sanctions san ON san.attendance_id = a.id
-        WHERE 1 = 1 {adviser_filter}
-        GROUP BY institute, program, sex
-        ORDER BY institute, program, sex
-        """,
-        tuple(filter_values),
-    )
-    summary = [dict(row) for row in cursor.fetchall()]
-    cursor.execute(
-        f"""
-        SELECT s.student_id, s.full_name, s.institute, s.course, s.sex,
-               es.session_name, a.status, a.marked_at, a.check_in_at, a.check_out_at,
-               COALESCE(san.amount, 0) AS fine_amount,
-               COALESCE(san.status, '') AS fine_status
-        FROM attendance a
-        JOIN students s ON s.id = a.student_id
-        LEFT JOIN event_sessions es ON es.id = a.session_id
-        LEFT JOIN sanctions san ON san.attendance_id = a.id
-        WHERE a.event_id = %s {adviser_filter}
-        ORDER BY s.institute, s.course, s.sex, s.full_name, es.session_name
-        """,
-        tuple(filter_values),
-    )
-    records = [dict(row) for row in cursor.fetchall()]
+    if session.get("role") == "adviser":
+        cursor.execute(
+            """
+            SELECT COUNT(DISTINCT s.id) AS student_count,
+                   COALESCE(SUM(a.status = 'present'), 0) AS present_count,
+                   COALESCE(SUM(a.status = 'absent'), 0) AS absent_count
+            FROM attendance a
+            JOIN students s ON s.id = a.student_id
+            WHERE a.event_id = %s AND s.course = %s
+            """,
+            (event_id, program),
+        )
+        summary = [dict(cursor.fetchone() or {})]
+        cursor.execute(
+            """
+            SELECT s.student_id, s.full_name, es.session_name, a.status,
+                   a.marked_at, a.check_in_at, a.check_out_at
+            FROM attendance a
+            JOIN students s ON s.id = a.student_id
+            LEFT JOIN event_sessions es ON es.id = a.session_id
+            WHERE a.event_id = %s AND s.course = %s
+            ORDER BY s.full_name, es.session_name
+            """,
+            (event_id, program),
+        )
+        records = [dict(row) for row in cursor.fetchall()]
+    else:
+        cursor.execute(
+            f"""
+            SELECT COALESCE(NULLIF(s.institute, ''), 'Not specified') AS institute,
+                   COALESCE(NULLIF(s.course, ''), 'Not specified') AS program,
+                   COALESCE(NULLIF(s.sex, ''), 'Not specified') AS sex,
+                   COUNT(DISTINCT s.id) AS student_count,
+                   SUM(CASE WHEN a.status = 'present' THEN 1 ELSE 0 END) AS present_count,
+                   SUM(CASE WHEN a.status = 'absent' THEN 1 ELSE 0 END) AS absent_count,
+                   COALESCE(SUM(san.amount), 0) AS fine_total
+            FROM students s
+            LEFT JOIN attendance a ON a.student_id = s.id AND a.event_id = %s
+            LEFT JOIN sanctions san ON san.attendance_id = a.id
+            WHERE 1 = 1 {adviser_filter}
+            GROUP BY institute, program, sex
+            ORDER BY institute, program, sex
+            """,
+            tuple(filter_values),
+        )
+        summary = [dict(row) for row in cursor.fetchall()]
+        cursor.execute(
+            f"""
+            SELECT s.student_id, s.full_name, s.institute, s.course, s.sex,
+                   es.session_name, a.status, a.marked_at, a.check_in_at, a.check_out_at,
+                   COALESCE(san.amount, 0) AS fine_amount,
+                   COALESCE(san.status, '') AS fine_status
+            FROM attendance a
+            JOIN students s ON s.id = a.student_id
+            LEFT JOIN event_sessions es ON es.id = a.session_id
+            LEFT JOIN sanctions san ON san.attendance_id = a.id
+            WHERE a.event_id = %s {adviser_filter}
+            ORDER BY s.institute, s.course, s.sex, s.full_name, es.session_name
+            """,
+            tuple(filter_values),
+        )
+        records = [dict(row) for row in cursor.fetchall()]
     cursor.execute(
         "SELECT session_name, attendance_starts_at, attendance_cutoff_at FROM event_sessions WHERE event_id = %s ORDER BY attendance_starts_at",
         (event_id,),
     )
     sessions = [dict(row) for row in cursor.fetchall()]
-    return render_template("event_report.html", event=event, summary=summary, records=records, sessions=sessions)
+    return render_template(
+        "event_report.html",
+        event=event,
+        summary=summary,
+        records=records,
+        sessions=sessions,
+        role=session.get("role"),
+        program=program,
+    )
+
+
+@app.get("/api/adviser/overview")
+@roles_required("adviser")
+def adviser_overview():
+    _, cursor = get_db()
+    program = adviser_program(cursor)
+    if not program:
+        return jsonify({
+            "program": "",
+            "students": 0,
+            "events": 0,
+            "present": 0,
+            "absent": 0,
+            "attendance_rate": 0,
+        })
+
+    start_date = request.args.get("start_date", "").strip()
+    end_date = request.args.get("end_date", "").strip()
+    for label, value in (("start date", start_date), ("end date", end_date)):
+        if value:
+            try:
+                datetime.strptime(value, "%Y-%m-%d")
+            except ValueError:
+                return jsonify({"error": f"Enter a valid {label}."}), 400
+    if start_date and end_date and start_date > end_date:
+        return jsonify({"error": "Start date must be on or before end date."}), 400
+
+    date_filter = ""
+    params = [program, program]
+    if start_date:
+        date_filter += " AND e.event_date >= %s"
+        params.append(start_date)
+    if end_date:
+        date_filter += " AND e.event_date <= %s"
+        params.append(end_date)
+    cursor.execute(
+        f"""
+        SELECT
+            (SELECT COUNT(*) FROM students WHERE course = %s) AS student_count,
+            COUNT(DISTINCT e.id) AS event_count,
+            COALESCE(SUM(a.status = 'present'), 0) AS present_count,
+            COALESCE(SUM(a.status = 'absent'), 0) AS absent_count
+        FROM events e
+        JOIN attendance a ON a.event_id = e.id
+        JOIN students s ON s.id = a.student_id
+        WHERE s.course = %s {date_filter}
+        """,
+        tuple(params),
+    )
+    row = cursor.fetchone() or {}
+    present = int(row.get("present_count") or 0)
+    absent = int(row.get("absent_count") or 0)
+    total = present + absent
+    return jsonify({
+        "program": program,
+        "students": int(row.get("student_count") or 0),
+        "events": int(row.get("event_count") or 0),
+        "present": present,
+        "absent": absent,
+        "attendance_rate": round(present * 100 / total, 1) if total else 0,
+    })
+
+
+@app.get("/api/adviser/students")
+@roles_required("adviser")
+def adviser_student_search():
+    query = request.args.get("q", "").strip()
+    if not query or len(query) > 100:
+        return jsonify({"error": "Enter a student ID or name to search."}), 400
+
+    _, cursor = get_db()
+    program = adviser_program(cursor)
+    if not program:
+        return jsonify({"students": [], "has_more": False})
+
+    escaped_query = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    pattern = "%" + escaped_query + "%"
+    cursor.execute(
+        """
+        SELECT id, student_id, full_name, course
+        FROM students
+        WHERE course = %s AND (student_id LIKE %s OR full_name LIKE %s)
+        ORDER BY full_name, student_id
+        LIMIT 26
+        """,
+        (program, pattern, pattern),
+    )
+    rows = cursor.fetchall()
+    return jsonify({"students": [dict(row) for row in rows[:25]], "has_more": len(rows) > 25})
+
+
+@app.get("/api/adviser/students/<int:student_pk>/attendance")
+@roles_required("adviser")
+def adviser_student_attendance_history(student_pk):
+    _, cursor = get_db()
+    program = adviser_program(cursor)
+    if not program:
+        return jsonify({"error": "No program is assigned to your Adviser account."}), 403
+    cursor.execute(
+        """
+        SELECT id, student_id, full_name, course
+        FROM students
+        WHERE id = %s AND course = %s
+        """,
+        (student_pk, program),
+    )
+    student = cursor.fetchone()
+    if student is None:
+        return jsonify({"error": "Student not found in your assigned program."}), 404
+    cursor.execute(
+        """
+        SELECT e.title AS event_title, e.event_date, es.session_name,
+               a.status AS attendance_status, a.marked_at, a.check_in_at, a.check_out_at
+        FROM attendance a
+        JOIN events e ON e.id = a.event_id
+        JOIN students s ON s.id = a.student_id
+        LEFT JOIN event_sessions es ON es.id = a.session_id
+        WHERE a.student_id = %s AND s.course = %s
+        ORDER BY e.event_date DESC, a.marked_at DESC
+        """,
+        (student_pk, program),
+    )
+    return jsonify({"student": dict(student), "records": [dict(row) for row in cursor.fetchall()]})
+
+
+@app.post("/api/adviser/correction-requests")
+@roles_required("adviser")
+def create_adviser_correction_request():
+    data = request.get_json(silent=True) or {}
+    try:
+        event_id = int(data.get("event_id"))
+        student_pk = int(data.get("student_pk"))
+        session_id = int(data["session_id"]) if data.get("session_id") is not None else None
+    except (TypeError, ValueError):
+        return jsonify({"error": "Choose a valid event, session, and student."}), 400
+    requested_status = data.get("requested_status")
+    reason = str(data.get("reason") or "").strip()
+    if requested_status not in ("present", "absent"):
+        return jsonify({"error": "Choose the attendance status you believe is correct."}), 400
+    if len(reason) < 10 or len(reason) > 2000:
+        return jsonify({"error": "Explain the issue in 10 to 2000 characters."}), 400
+
+    db, cursor = get_db()
+    program = adviser_program(cursor)
+    if not program:
+        return jsonify({"error": "No program is assigned to your Adviser account."}), 403
+    cursor.execute("SELECT id FROM events WHERE id = %s", (event_id,))
+    if cursor.fetchone() is None:
+        return jsonify({"error": "Event not found."}), 404
+    if session_id is not None:
+        cursor.execute(
+            "SELECT id FROM event_sessions WHERE id = %s AND event_id = %s",
+            (session_id, event_id),
+        )
+        if cursor.fetchone() is None:
+            return jsonify({"error": "Event session not found."}), 404
+    cursor.execute(
+        "SELECT id FROM students WHERE id = %s AND course = %s",
+        (student_pk, program),
+    )
+    if cursor.fetchone() is None:
+        return jsonify({"error": "Student not found in your assigned program."}), 404
+    cursor.execute(
+        """
+        SELECT status FROM attendance
+        WHERE event_id = %s AND student_id = %s AND session_id <=> %s
+        """,
+        (event_id, student_pk, session_id),
+    )
+    attendance = cursor.fetchone()
+    current_status = attendance.get("status") if attendance else None
+    if current_status == requested_status:
+        return jsonify({"error": "The requested status already matches the recorded attendance."}), 409
+    cursor.execute(
+        """
+        SELECT id FROM attendance_correction_requests
+        WHERE event_id = %s AND session_id <=> %s AND student_id = %s AND status = 'pending'
+        LIMIT 1
+        """,
+        (event_id, session_id, student_pk),
+    )
+    if cursor.fetchone():
+        return jsonify({"error": "A review request is already pending for this student and session."}), 409
+    cursor.execute(
+        """
+        INSERT INTO attendance_correction_requests (
+            event_id, session_id, student_id, requester_id, current_status,
+            requested_status, reason, status, reviewer_note, created_at
+        ) VALUES (%s, %s, %s, %s, %s, %s, %s, 'pending', '', %s)
+        """,
+        (
+            event_id,
+            session_id,
+            student_pk,
+            session["user_id"],
+            current_status,
+            requested_status,
+            reason,
+            now_iso(),
+        ),
+    )
+    request_id = cursor.lastrowid
+    record_audit(
+        cursor,
+        "requested",
+        "attendance_correction",
+        request_id,
+        {
+            "event_id": event_id,
+            "session_id": session_id,
+            "student_id": student_pk,
+            "current_status": current_status,
+            "requested_status": requested_status,
+        },
+    )
+    db.commit()
+    return jsonify({"ok": True, "id": request_id}), 201
+
+
+@app.get("/api/adviser/correction-requests/mine")
+@roles_required("adviser")
+def list_my_adviser_correction_requests():
+    _, cursor = get_db()
+    program = adviser_program(cursor)
+    if not program:
+        return jsonify([])
+    cursor.execute(
+        """
+        SELECT acr.id, acr.current_status, acr.requested_status, acr.reason,
+               acr.status, acr.reviewer_note, acr.created_at, acr.reviewed_at,
+               e.title AS event_title, e.event_date, es.session_name,
+               s.full_name AS student_name
+        FROM attendance_correction_requests acr
+        JOIN events e ON e.id = acr.event_id
+        JOIN students s ON s.id = acr.student_id
+        LEFT JOIN event_sessions es ON es.id = acr.session_id
+        WHERE acr.requester_id = %s AND s.course = %s
+        ORDER BY acr.created_at DESC, acr.id DESC
+        LIMIT 100
+        """,
+        (session["user_id"], program),
+    )
+    return jsonify([dict(row) for row in cursor.fetchall()])
+
+
+@app.get("/api/adviser/correction-requests")
+@roles_required("admin", "officer")
+def list_adviser_correction_requests():
+    status_filter = request.args.get("status", "pending")
+    if status_filter not in ("pending", "reviewed", "dismissed", "all"):
+        return jsonify({"error": "Choose a valid request status."}), 400
+    event_filter, event_params = event_assignment_filter("e")
+    status_clause = "" if status_filter == "all" else "AND acr.status = %s"
+    params = event_params + (() if status_filter == "all" else (status_filter,))
+    _, cursor = get_db()
+    cursor.execute(
+        f"""
+        SELECT acr.id, acr.event_id, acr.session_id, acr.current_status,
+               acr.requested_status, acr.reason, acr.status, acr.reviewer_note,
+               acr.created_at, acr.reviewed_at,
+               e.title AS event_title, e.event_date, es.session_name,
+               s.student_id, s.full_name AS student_name,
+               requester.full_name AS requester_name,
+               reviewer.full_name AS reviewer_name
+        FROM attendance_correction_requests acr
+        JOIN events e ON e.id = acr.event_id
+        JOIN students s ON s.id = acr.student_id
+        JOIN users requester ON requester.id = acr.requester_id
+        LEFT JOIN users reviewer ON reviewer.id = acr.reviewer_id
+        LEFT JOIN event_sessions es ON es.id = acr.session_id
+        WHERE 1 = 1 {event_filter} {status_clause}
+        ORDER BY CASE acr.status WHEN 'pending' THEN 0 ELSE 1 END,
+                 acr.created_at DESC, acr.id DESC
+        LIMIT 200
+        """,
+        params,
+    )
+    return jsonify([dict(row) for row in cursor.fetchall()])
+
+
+@app.post("/api/adviser/correction-requests/<int:request_id>/review")
+@roles_required("admin", "officer")
+def review_adviser_correction_request(request_id):
+    data = request.get_json(silent=True) or {}
+    status = data.get("status")
+    reviewer_note = str(data.get("reviewer_note") or "").strip()
+    if status not in ("reviewed", "dismissed"):
+        return jsonify({"error": "Choose reviewed or dismissed."}), 400
+    if len(reviewer_note) < 3 or len(reviewer_note) > 2000:
+        return jsonify({"error": "Add a review note between 3 and 2000 characters."}), 400
+
+    db, cursor = get_db()
+    event_filter, event_params = event_assignment_filter("e")
+    cursor.execute(
+        f"""
+        SELECT acr.id, acr.status, e.id AS event_id, e.assigned_officer_id
+        FROM attendance_correction_requests acr
+        JOIN events e ON e.id = acr.event_id
+        WHERE acr.id = %s {event_filter}
+        FOR UPDATE
+        """,
+        (request_id,) + event_params,
+    )
+    request_row = cursor.fetchone()
+    if request_row is None:
+        return jsonify({"error": "Review request not found."}), 404
+    if request_row["status"] != "pending":
+        return jsonify({"error": "This request has already been reviewed."}), 409
+    cursor.execute(
+        """
+        UPDATE attendance_correction_requests
+        SET status = %s, reviewer_id = %s, reviewer_note = %s, reviewed_at = %s
+        WHERE id = %s
+        """,
+        (status, session["user_id"], reviewer_note, now_iso(), request_id),
+    )
+    record_audit(
+        cursor,
+        status,
+        "attendance_correction",
+        request_id,
+        {"event_id": request_row["event_id"], "reviewer_note": reviewer_note},
+    )
+    db.commit()
+    return jsonify({"ok": True})
 
 
 @app.get("/api/students")
 @roles_required("admin", "officer")
 def list_students():
     db, cursor = get_db()
+    query = request.args.get("q", "").strip()
+    course = request.args.get("course", "").strip()
+    institute = request.args.get("institute", "").strip()
+    try:
+        page = max(1, int(request.args.get("page", "1")))
+        page_size = min(100, max(10, int(request.args.get("page_size", "25"))))
+    except ValueError:
+        return jsonify({"error": "Page and page size must be positive numbers."}), 400
+
+    filters = []
+    values = []
+    if len(query) > 100:
+        return jsonify({"error": "Search text must be 100 characters or fewer."}), 400
+    if query:
+        filters.append("(student_id LIKE %s OR full_name LIKE %s)")
+        values.extend([f"%{query}%", f"%{query}%"])
+    if course:
+        filters.append("course = %s")
+        values.append(course)
+    if institute:
+        filters.append("institute = %s")
+        values.append(institute)
+    where_clause = f"WHERE {' AND '.join(filters)}" if filters else ""
+
+    cursor.execute(f"SELECT COUNT(*) AS n FROM students {where_clause}", tuple(values))
+    total = cursor.fetchone()["n"]
     cursor.execute(
-        "SELECT * FROM students ORDER BY full_name ASC"
+        f"""
+        SELECT * FROM students {where_clause}
+        ORDER BY full_name ASC, student_id ASC
+        LIMIT %s OFFSET %s
+        """,
+        tuple(values + [page_size, (page - 1) * page_size]),
     )
     rows = cursor.fetchall()
-    return jsonify([dict(row) for row in rows])
+    pages = max(1, math.ceil(total / page_size))
+    return jsonify({
+        "students": [dict(row) for row in rows],
+        "page": page,
+        "pages": pages,
+        "total": total,
+        "page_size": page_size,
+    })
 
 
 @app.post("/api/students")
-@roles_required("admin", "officer")
+@roles_required("admin")
 def add_student():
     data = request.get_json(force=True)
     student_id = (data.get("student_id") or "").strip()
@@ -1210,7 +1928,7 @@ def add_student():
 
 
 @app.post("/api/students/import")
-@roles_required("admin", "officer")
+@roles_required("admin")
 def import_students():
     upload = request.files.get("file")
     if upload is None or not upload.filename:
@@ -1263,15 +1981,31 @@ def import_students():
         app.logger.exception("Failed to import student roster.")
         return jsonify({"error": "A database error prevented the roster import. No changes were saved."}), 500
 
-    updated = sum(student_id.casefold() in existing_ids for student_id, _, _ in students)
+    updated = sum(student[0].casefold() in existing_ids for student in students)
     return jsonify({"imported": len(students), "added": len(students) - updated, "updated": updated})
 
 
 @app.delete("/api/students/<int:student_pk>")
-@roles_required("admin", "officer")
+@roles_required("admin")
 def delete_student(student_pk):
     db, cursor = get_db()
+    cursor.execute("SELECT student_id, full_name FROM students WHERE id = %s", (student_pk,))
+    student = cursor.fetchone()
+    if student is None:
+        return jsonify({"error": "Student not found."}), 404
     cursor.execute("DELETE FROM students WHERE id = %s", (student_pk,))
+    cursor.execute(
+        """
+        INSERT INTO audit_log (actor_id, action, entity_type, entity_id, details, created_at)
+        VALUES (%s, 'deleted', 'student', %s, %s, %s)
+        """,
+        (
+            session["user_id"],
+            student_pk,
+            json.dumps({"student_id": student["student_id"], "full_name": student["full_name"]}),
+            now_iso(),
+        ),
+    )
     db.commit()
     return jsonify({"ok": True})
 
@@ -1284,12 +2018,19 @@ def list_events():
     if session.get("role") == "adviser":
         scope = "AND s.course = %s" if program else "AND 1 = 0"
         params = (program,) if program else ()
+        adviser_event_filter = "" if program else "AND 1 = 0"
+        event_fields = "e.id, e.title, e.event_date, e.location"
+        assigned_field = ""
     else:
         scope = ""
         params = ()
+        adviser_event_filter = ""
+        event_fields = "e.*"
+        assigned_field = ", assigned.full_name AS assigned_officer_name"
+    event_filter, event_params = event_assignment_filter("e")
     cursor.execute(
         f"""
-        SELECT e.*,
+        SELECT {event_fields}{assigned_field},
                (SELECT COUNT(DISTINCT a.student_id)
                 FROM attendance a JOIN students s ON s.id = a.student_id
                 WHERE a.event_id = e.id AND a.status = 'present' {scope}) AS present_count,
@@ -1297,19 +2038,57 @@ def list_events():
                 FROM attendance a JOIN students s ON s.id = a.student_id
                 WHERE a.event_id = e.id AND a.status = 'absent' {scope}) AS absent_count
         FROM events e
+        LEFT JOIN users assigned ON assigned.id = e.assigned_officer_id
+        WHERE 1 = 1 {event_filter} {adviser_event_filter}
         ORDER BY e.event_date DESC, e.id DESC
         """,
-        params + params,
+        params + params + event_params,
     )
     rows = [dict(row) for row in cursor.fetchall()]
     for row in rows:
-        cursor.execute(
-            """
-            SELECT id, session_name, attendance_starts_at, attendance_cutoff_at, fine_amount
-            FROM event_sessions WHERE event_id = %s ORDER BY attendance_starts_at, id
-            """,
-            (row["id"],),
-        )
+        if session.get("role") == "adviser":
+            session_scope = "AND s.course = %s" if program else "AND 1 = 0"
+            roster_scope = "WHERE course = %s" if program else "WHERE 1 = 0"
+            session_params = (
+                (program, program, program, program, row["id"])
+                if program
+                else (row["id"],)
+            )
+            cursor.execute(
+                f"""
+                SELECT es.id, es.session_name, es.attendance_starts_at,
+                       es.attendance_cutoff_at, es.finalized_at,
+                       (SELECT COUNT(*) FROM students {roster_scope}) AS roster_count,
+                       (SELECT COUNT(*) FROM attendance a
+                        JOIN students s ON s.id = a.student_id
+                        WHERE a.session_id = es.id {session_scope}) AS recorded_count,
+                       (SELECT COUNT(*) FROM attendance a
+                        JOIN students s ON s.id = a.student_id
+                        WHERE a.session_id = es.id AND a.status = 'present' {session_scope}) AS present_count,
+                       (SELECT COUNT(*) FROM attendance a
+                        JOIN students s ON s.id = a.student_id
+                        WHERE a.session_id = es.id AND a.status = 'absent' {session_scope}) AS absent_count
+                FROM event_sessions es
+                WHERE es.event_id = %s
+                ORDER BY es.attendance_starts_at, es.id
+                """,
+                session_params,
+            )
+        else:
+            cursor.execute(
+                """
+                SELECT es.id, es.session_name, es.attendance_starts_at,
+                       es.attendance_cutoff_at, es.fine_amount, es.finalized_at,
+                       (SELECT COUNT(*) FROM students) AS roster_count,
+                       (SELECT COUNT(*) FROM attendance a WHERE a.session_id = es.id) AS recorded_count,
+                       (SELECT COUNT(*) FROM attendance a WHERE a.session_id = es.id AND a.status = 'present') AS present_count,
+                       (SELECT COUNT(*) FROM attendance a WHERE a.session_id = es.id AND a.status = 'absent') AS absent_count
+                FROM event_sessions es
+                WHERE es.event_id = %s
+                ORDER BY es.attendance_starts_at, es.id
+                """,
+                (row["id"],),
+            )
         row["sessions"] = [dict(item) for item in cursor.fetchall()]
     return jsonify(rows)
 
@@ -1317,13 +2096,19 @@ def list_events():
 @app.post("/api/events")
 @roles_required("admin", "officer")
 def add_event():
-    data = request.get_json(force=True)
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "Event details are required."}), 400
     title = (data.get("title") or "").strip()
     event_date = (data.get("event_date") or "").strip()
     location = (data.get("location") or "").strip()
     notes = (data.get("notes") or "").strip()
     if not title or not event_date:
         return jsonify({"error": "Event title and date are required."}), 400
+    try:
+        datetime.strptime(event_date, "%Y-%m-%d")
+    except ValueError:
+        return jsonify({"error": "Enter a valid event date."}), 400
     starts_value = data.get("attendance_starts_at") or ""
     cutoff_value = data.get("attendance_cutoff_at") or ""
     if bool(starts_value) != bool(cutoff_value):
@@ -1345,45 +2130,109 @@ def add_event():
         return jsonify({"error": "Session name is required."}), 400
     
     db, cursor = get_db()
-    cursor.execute(
-        """
-        INSERT INTO events (
-            title, event_date, location, notes, created_at,
-            attendance_starts_at, attendance_cutoff_at, fine_amount
-        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-        """,
-        (
-            title,
-            event_date,
-            location,
-            notes,
-            now_iso(),
-            starts_at.strftime("%Y-%m-%dT%H:%M") if starts_at else None,
-            cutoff_at.strftime("%Y-%m-%dT%H:%M") if cutoff_at else None,
-            fine_amount,
-        ),
-    )
-    last_id = cursor.lastrowid
-    if starts_at and cutoff_at:
+    assigned_officer_id = session["user_id"] if session.get("role") == "officer" else None
+    requested_officer_id = data.get("assigned_officer_id")
+    if session.get("role") == "admin" and requested_officer_id not in (None, ""):
+        try:
+            assigned_officer_id = int(requested_officer_id)
+        except (TypeError, ValueError):
+            return jsonify({"error": "Choose a valid Officer."}), 400
+        cursor.execute(
+            "SELECT id FROM users WHERE id = %s AND role = 'officer' AND is_active = TRUE",
+            (assigned_officer_id,),
+        )
+        if cursor.fetchone() is None:
+            return jsonify({"error": "Choose an active Officer for this event."}), 400
+    try:
         cursor.execute(
             """
-            INSERT INTO event_sessions (
-                event_id, session_name, attendance_starts_at, attendance_cutoff_at, fine_amount, created_at
-            ) VALUES (%s, %s, %s, %s, %s, %s)
+            INSERT INTO events (
+                title, event_date, location, notes, created_at,
+                attendance_starts_at, attendance_cutoff_at, fine_amount, assigned_officer_id
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
             """,
             (
-                last_id,
-                session_name,
-                starts_at.strftime("%Y-%m-%dT%H:%M"),
-                cutoff_at.strftime("%Y-%m-%dT%H:%M"),
-                fine_amount,
+                title,
+                event_date,
+                location,
+                notes,
                 now_iso(),
+                starts_at.strftime("%Y-%m-%dT%H:%M") if starts_at else None,
+                cutoff_at.strftime("%Y-%m-%dT%H:%M") if cutoff_at else None,
+                fine_amount,
+                assigned_officer_id,
             ),
         )
-    db.commit()
-    cursor.execute("SELECT * FROM events WHERE id = %s", (last_id,))
-    row = cursor.fetchone()
+        last_id = cursor.lastrowid
+        if starts_at and cutoff_at:
+            cursor.execute(
+                """
+                INSERT INTO event_sessions (
+                    event_id, session_name, attendance_starts_at, attendance_cutoff_at, fine_amount, created_at
+                ) VALUES (%s, %s, %s, %s, %s, %s)
+                """,
+                (
+                    last_id,
+                    session_name,
+                    starts_at.strftime("%Y-%m-%dT%H:%M"),
+                    cutoff_at.strftime("%Y-%m-%dT%H:%M"),
+                    fine_amount,
+                    now_iso(),
+                ),
+            )
+        cursor.execute("SELECT * FROM events WHERE id = %s", (last_id,))
+        row = cursor.fetchone()
+        if row is None:
+            raise Error("The new event could not be read after saving.")
+        db.commit()
+    except Error:
+        db.rollback()
+        app.logger.exception("Failed to save event %r.", title)
+        return jsonify({"error": "The event could not be saved. Please try again; if it continues, contact an administrator."}), 500
     return jsonify(dict(row)), 201
+
+
+@app.post("/api/events/<int:event_id>/assignment")
+@roles_required("admin")
+def assign_event_officer(event_id):
+    data = request.get_json(silent=True) or {}
+    officer_id = data.get("officer_id")
+    if officer_id in (None, ""):
+        officer_id = None
+    else:
+        try:
+            officer_id = int(officer_id)
+        except (TypeError, ValueError):
+            return jsonify({"error": "Choose a valid Officer."}), 400
+
+    db, cursor = get_db()
+    cursor.execute(
+        "SELECT id, assigned_officer_id FROM events WHERE id = %s",
+        (event_id,),
+    )
+    event = cursor.fetchone()
+    if event is None:
+        return jsonify({"error": "Event not found."}), 404
+    if officer_id is not None:
+        cursor.execute(
+            "SELECT id FROM users WHERE id = %s AND role = 'officer' AND is_active = TRUE",
+            (officer_id,),
+        )
+        if cursor.fetchone() is None:
+            return jsonify({"error": "Choose an active Officer for this event."}), 400
+    cursor.execute(
+        "UPDATE events SET assigned_officer_id = %s WHERE id = %s",
+        (officer_id, event_id),
+    )
+    record_audit(
+        cursor,
+        "assigned",
+        "event",
+        event_id,
+        {"previous_officer_id": event["assigned_officer_id"], "officer_id": officer_id},
+    )
+    db.commit()
+    return jsonify({"ok": True, "officer_id": officer_id})
 
 
 @app.post("/api/events/<int:event_id>/sessions")
@@ -1407,9 +2256,27 @@ def add_event_session(event_id):
         return jsonify({"error": "Fine amount must be a non-negative number."}), 400
 
     db, cursor = get_db()
-    cursor.execute("SELECT id FROM events WHERE id = %s", (event_id,))
-    if not cursor.fetchone():
+    cursor.execute(
+        "SELECT id, assigned_officer_id FROM events WHERE id = %s",
+        (event_id,),
+    )
+    event = cursor.fetchone()
+    if event is None:
         return jsonify({"error": "Event not found."}), 404
+    if not can_access_event_assignment(event):
+        return jsonify({"error": "Event not found."}), 404
+    cursor.execute(
+        """
+        SELECT COUNT(*) AS total,
+               SUM(CASE WHEN finalized_at IS NULL THEN 1 ELSE 0 END) AS unfinished
+        FROM event_sessions
+        WHERE event_id = %s
+        """,
+        (event_id,),
+    )
+    session_summary = cursor.fetchone()
+    if session_summary["total"] and not session_summary["unfinished"]:
+        return jsonify({"error": "This event is finalized and cannot receive another session."}), 409
     try:
         cursor.execute(
             """
@@ -1438,14 +2305,22 @@ def finalize_session_attendance(event_id, session_id):
     db, cursor = get_db()
     cursor.execute(
         """
-        SELECT id, attendance_cutoff_at, fine_amount FROM event_sessions
-        WHERE id = %s AND event_id = %s
+        SELECT es.id, es.attendance_cutoff_at, es.fine_amount,
+               es.finalized_at, e.assigned_officer_id
+        FROM event_sessions es
+        JOIN events e ON e.id = es.event_id
+        WHERE es.id = %s AND es.event_id = %s
+        FOR UPDATE
         """,
         (session_id, event_id),
     )
     event_session = cursor.fetchone()
     if event_session is None:
         return jsonify({"error": "Event session not found."}), 404
+    if not can_access_event_assignment(event_session):
+        return jsonify({"error": "Event session not found."}), 404
+    if event_session.get("finalized_at"):
+        return jsonify({"error": "This session has already been finalized."}), 409
     cutoff_at = parse_local_datetime(event_session["attendance_cutoff_at"])
     if cutoff_at is None or datetime.now() < cutoff_at:
         return jsonify({"error": "Attendance can be finalized only after the session cutoff."}), 409
@@ -1486,14 +2361,31 @@ def finalize_session_attendance(event_id, session_id):
                     """,
                     (attendance_id, fine_amount, "set" if float(fine_amount) > 0 else "pending", now_iso()),
                 )
+    finalized_at = now_iso()
+    cursor.execute(
+        "UPDATE event_sessions SET finalized_at = %s WHERE id = %s AND event_id = %s",
+        (finalized_at, session_id, event_id),
+    )
+    record_audit(
+        cursor,
+        "finalized",
+        "event_session",
+        session_id,
+        {"event_id": event_id, "newly_absent": absent_count, "students_processed": len(rows)},
+    )
     db.commit()
     return jsonify({"ok": True, "newly_absent": absent_count, "students_processed": len(rows)})
 
 
 @app.delete("/api/events/<int:event_id>")
-@roles_required("admin", "officer")
+@roles_required("admin")
 def delete_event(event_id):
     db, cursor = get_db()
+    cursor.execute("SELECT id, title FROM events WHERE id = %s", (event_id,))
+    event = cursor.fetchone()
+    if event is None:
+        return jsonify({"error": "Event not found."}), 404
+    record_audit(cursor, "deleted", "event", event_id, {"title": event["title"]})
     cursor.execute("DELETE FROM events WHERE id = %s", (event_id,))
     db.commit()
     return jsonify({"ok": True})
@@ -1542,15 +2434,17 @@ def event_check_in_page(event_id):
 
 
 @app.get("/events/<int:event_id>/student-lookup")
-@roles_required("admin", "adviser", "student")
+@roles_required("admin", "officer", "adviser", "student")
 def event_student_lookup_page(event_id):
     db, cursor = get_db()
     cursor.execute(
-        "SELECT id, title, event_date, location FROM events WHERE id = %s",
+        "SELECT id, title, event_date, location, assigned_officer_id FROM events WHERE id = %s",
         (event_id,),
     )
     event = cursor.fetchone()
     if event is None:
+        return "Event not found.", 404
+    if not can_access_event_assignment(event):
         return "Event not found.", 404
     return render_template(
         "event_student_lookup.html",
@@ -1561,7 +2455,7 @@ def event_student_lookup_page(event_id):
 
 
 @app.get("/api/events/<int:event_id>/student-lookup")
-@roles_required("admin", "adviser", "student")
+@roles_required("admin", "officer", "adviser", "student")
 def event_student_lookup(event_id):
     query = request.args.get("q", "").strip()
     if not query or len(query) > 100:
@@ -1571,10 +2465,13 @@ def event_student_lookup(event_id):
 
     db, cursor = get_db()
     cursor.execute(
-        "SELECT id FROM events WHERE id = %s", (event_id,)
+        "SELECT id, assigned_officer_id FROM events WHERE id = %s",
+        (event_id,),
     )
     event = cursor.fetchone()
     if event is None:
+        return jsonify({"error": "Event not found."}), 404
+    if not can_access_event_assignment(event):
         return jsonify({"error": "Event not found."}), 404
 
     if session.get("role") == "student":
@@ -1818,19 +2715,28 @@ def student_check_out(event_id):
 @roles_required("admin", "officer", "adviser")
 def event_attendance(event_id):
     db, cursor = get_db()
-    cursor.execute("SELECT * FROM events WHERE id = %s", (event_id,))
+    is_adviser = session.get("role") == "adviser"
+    event_fields = "id, title, event_date, location" if is_adviser else "*"
+    cursor.execute(f"SELECT {event_fields} FROM events WHERE id = %s", (event_id,))
     event = cursor.fetchone()
     if event is None:
         return jsonify({"error": "Event not found."}), 404
+    if not can_access_event_assignment(event):
+        return jsonify({"error": "Event not found."}), 404
     session_id = request.args.get("session_id")
+    session_fields = (
+        "id, session_name, attendance_starts_at, attendance_cutoff_at, finalized_at"
+        if is_adviser
+        else "id, session_name, attendance_starts_at, attendance_cutoff_at, fine_amount, finalized_at"
+    )
     if session_id:
         try:
             session_id = int(session_id)
         except ValueError:
             return jsonify({"error": "Choose a valid event session."}), 400
         cursor.execute(
-            """
-            SELECT id, session_name, attendance_starts_at, attendance_cutoff_at, fine_amount
+            f"""
+            SELECT {session_fields}
             FROM event_sessions WHERE id = %s AND event_id = %s
             """,
             (session_id, event_id),
@@ -1840,8 +2746,8 @@ def event_attendance(event_id):
             return jsonify({"error": "Event session not found."}), 404
     else:
         cursor.execute(
-            """
-            SELECT id, session_name, attendance_starts_at, attendance_cutoff_at, fine_amount FROM event_sessions
+            f"""
+            SELECT {session_fields} FROM event_sessions
             WHERE event_id = %s ORDER BY attendance_starts_at, id LIMIT 1
             """,
             (event_id,),
@@ -1851,26 +2757,34 @@ def event_attendance(event_id):
 
     program = adviser_program(cursor)
     if session.get("role") == "adviser" and not program:
-        return jsonify({"event": dict(event), "session": selected_session, "students": []})
+        return jsonify({"error": "No program is assigned to your Adviser account."}), 403
     session_condition = "a.session_id <=> %s"
     parameters = [event_id, session_id]
     student_condition = ""
     if session.get("role") == "adviser":
         student_condition = "WHERE s.course = %s"
         parameters.append(program)
+    student_fields = (
+        "s.id, s.student_id, s.full_name, s.course"
+        if is_adviser
+        else "s.id, s.student_id, s.full_name, s.course, s.institute, s.sex"
+    )
+    sanction_fields = (
+        ""
+        if is_adviser
+        else ", san.id AS sanction_id, san.amount, san.status AS sanction_status"
+    )
+    sanction_join = "" if is_adviser else "LEFT JOIN sanctions san ON san.attendance_id = a.id"
     cursor.execute(
         f"""
-        SELECT s.id, s.student_id, s.full_name, s.course, s.institute, s.sex,
+        SELECT {student_fields},
                a.status AS attendance_status,
                a.marked_at,
                a.check_in_at,
-               a.check_out_at,
-               san.id AS sanction_id,
-               san.amount,
-               san.status AS sanction_status
+               a.check_out_at{sanction_fields}
         FROM students s
         LEFT JOIN attendance a ON a.student_id = s.id AND a.event_id = %s AND {session_condition}
-        LEFT JOIN sanctions san ON san.attendance_id = a.id
+        {sanction_join}
         {student_condition}
         ORDER BY s.full_name ASC
         """,
@@ -1900,25 +2814,39 @@ def mark_attendance(event_id):
             return jsonify({"error": "Choose a valid event session."}), 400
         
     db, cursor = get_db()
-    cursor.execute("SELECT id, fine_amount FROM events WHERE id = %s", (event_id,))
+    cursor.execute(
+        "SELECT id, fine_amount, assigned_officer_id, attendance_starts_at FROM events WHERE id = %s",
+        (event_id,),
+    )
     event = cursor.fetchone()
     cursor.execute("SELECT id FROM students WHERE id = %s", (student_pk,))
     student = cursor.fetchone()
     if not event or not student:
         return jsonify({"error": "Event or student not found."}), 404
+    if not can_access_event_assignment(event):
+        return jsonify({"error": "Event not found."}), 404
     fine_amount = event["fine_amount"]
     if session_id is not None:
         cursor.execute(
-            "SELECT id, fine_amount FROM event_sessions WHERE id = %s AND event_id = %s",
+            "SELECT id, fine_amount, attendance_starts_at, finalized_at FROM event_sessions WHERE id = %s AND event_id = %s",
             (session_id, event_id),
         )
         selected_session = cursor.fetchone()
         if selected_session is None:
             return jsonify({"error": "Event session not found."}), 404
+        if selected_session.get("finalized_at"):
+            return jsonify({"error": "This session is finalized and can no longer be changed."}), 409
+        starts_at = parse_local_datetime(selected_session.get("attendance_starts_at"))
+        if starts_at and datetime.now() < starts_at:
+            return jsonify({"error": "Attendance has not opened for this session yet."}), 409
         fine_amount = selected_session["fine_amount"]
+    else:
+        starts_at = parse_local_datetime(event.get("attendance_starts_at"))
+        if starts_at and datetime.now() < starts_at:
+            return jsonify({"error": "Attendance has not opened for this event yet."}), 409
 
     cursor.execute(
-        "SELECT id FROM attendance WHERE event_id = %s AND student_id = %s AND session_id <=> %s",
+        "SELECT id, status FROM attendance WHERE event_id = %s AND student_id = %s AND session_id <=> %s",
         (event_id, student_pk, session_id),
     )
     existing = cursor.fetchone()
@@ -1966,18 +2894,39 @@ def mark_attendance(event_id):
             if paid and paid["status"] != "paid":
                 cursor.execute("DELETE FROM sanctions WHERE id = %s", (sanction["id"],))
 
+    record_audit(
+        cursor,
+        "marked",
+        "attendance",
+        attendance_id,
+        {
+            "event_id": event_id,
+            "session_id": session_id,
+            "student_id": student_pk,
+            "previous_status": existing.get("status") if existing else None,
+            "status": status,
+        },
+    )
     db.commit()
     return jsonify({"ok": True})
 
 
 @app.get("/api/sanctions")
-@roles_required("admin", "officer", "adviser")
+@roles_required("admin", "officer")
 def list_sanctions():
     db, cursor = get_db()
     program = adviser_program(cursor)
     if session.get("role") == "adviser" and not program:
         return jsonify([])
-    scope = "WHERE s.course = %s" if session.get("role") == "adviser" else ""
+    filters = []
+    params = []
+    if session.get("role") == "adviser":
+        filters.append("s.course = %s")
+        params.append(program)
+    if session.get("role") == "officer":
+        filters.append("(e.assigned_officer_id = %s OR e.assigned_officer_id IS NULL)")
+        params.append(session["user_id"])
+    scope = "WHERE " + " AND ".join(filters) if filters else ""
     cursor.execute(
         f"""
         SELECT san.id, san.amount, san.status, san.owner_note, san.updated_at,
@@ -1992,7 +2941,7 @@ def list_sanctions():
         ORDER BY CASE san.status WHEN 'pending' THEN 0 WHEN 'set' THEN 1 ELSE 2 END,
                  e.event_date DESC, s.full_name ASC
         """,
-        (program,) if session.get("role") == "adviser" else (),
+        tuple(params),
     )
     rows = cursor.fetchall()
     return jsonify([dict(row) for row in rows])
@@ -2003,9 +2952,20 @@ def list_sanctions():
 def update_sanction(sanction_id):
     data = request.get_json(force=True)
     db, cursor = get_db()
-    cursor.execute("SELECT * FROM sanctions WHERE id = %s", (sanction_id,))
+    cursor.execute(
+        """
+        SELECT san.*, e.assigned_officer_id
+        FROM sanctions san
+        JOIN attendance a ON a.id = san.attendance_id
+        JOIN events e ON e.id = a.event_id
+        WHERE san.id = %s
+        """,
+        (sanction_id,),
+    )
     row = cursor.fetchone()
     if row is None:
+        return jsonify({"error": "Sanction not found."}), 404
+    if not can_access_event_assignment(row):
         return jsonify({"error": "Sanction not found."}), 404
 
     amount = data.get("amount", row["amount"])
@@ -2024,9 +2984,28 @@ def update_sanction(sanction_id):
 
     note = data.get("owner_note", row["owner_note"])
     cursor.execute(
-        "UPDATE sanctions SET amount = %s, status = %s, owner_note = %s, updated_at = %s WHERE id = %s",
-        (amount, status, note, now_iso(), sanction_id),
+        """
+        UPDATE sanctions
+        SET amount = %s, status = %s, owner_note = %s,
+            updated_at = %s, updated_by = %s
+        WHERE id = %s
+        """,
+        (amount, status, note, now_iso(), session["user_id"], sanction_id),
     )
+    cursor.execute(
+        """
+        INSERT INTO audit_log (actor_id, action, entity_type, entity_id, details, created_at)
+        VALUES (%s, %s, 'sanction', %s, %s, %s)
+        """,
+        (
+            session["user_id"],
+            "updated",
+            sanction_id,
+            json.dumps({"amount": amount, "status": status, "owner_note": note}),
+            now_iso(),
+        ),
+    )
+
     db.commit()
     cursor.execute("SELECT * FROM sanctions WHERE id = %s", (sanction_id,))
     updated = cursor.fetchone()
@@ -2034,35 +3013,81 @@ def update_sanction(sanction_id):
 
 
 @app.get("/api/lookup/<student_id>")
-@roles_required("admin", "student")
+@roles_required("admin", "officer")
 def public_lookup(student_id):
-    if session.get("role") == "student" and student_id != session.get("username"):
-        return jsonify({"error": "You can only look up your own attendance."}), 403
-    db, cursor = get_db()
+    _, cursor = get_db()
+    result = lookup_student_attendance(
+        cursor,
+        student_id,
+        include_owner_notes=session.get("role") == "admin",
+    )
+    if result is None:
+        return jsonify({"error": "No student found with that ID."}), 404
+    return jsonify(result)
+
+
+@app.get("/api/me/attendance")
+@roles_required("student")
+def my_attendance():
+    _, cursor = get_db()
+    result = lookup_student_attendance(
+        cursor,
+        session["username"],
+        include_owner_notes=False,
+    )
+    if result is None:
+        return jsonify({"error": "Your account is not linked to a student roster record."}), 404
+    return jsonify(result)
+
+
+def lookup_student_attendance(cursor, student_id, *, include_owner_notes):
     cursor.execute(
         "SELECT id, student_id, full_name, course FROM students WHERE student_id = %s",
         (student_id.strip(),),
     )
     student = cursor.fetchone()
     if student is None:
-        return jsonify({"error": "No student found with that ID."}), 404
+        return None
+    owner_note_column = ", san.owner_note" if include_owner_notes else ""
+    event_filter = ""
+    attendance_params = [student["id"]]
+    if session.get("role") == "officer":
+        event_filter = "AND (e.assigned_officer_id = %s OR e.assigned_officer_id IS NULL)"
+        attendance_params.append(session["user_id"])
     cursor.execute(
-        """
+        f"""
         SELECT e.title, e.event_date, es.session_name,
                a.status AS attendance_status, a.check_in_at, a.check_out_at,
-               san.amount, san.status AS sanction_status, san.owner_note
+               san.amount, san.status AS sanction_status{owner_note_column}
         FROM attendance a
         JOIN events e ON e.id = a.event_id
         LEFT JOIN event_sessions es ON es.id = a.session_id
         LEFT JOIN sanctions san ON san.attendance_id = a.id
-        WHERE a.student_id = %s
+        WHERE a.student_id = %s {event_filter}
         ORDER BY e.event_date DESC
         """,
-        (student["id"],),
+        tuple(attendance_params),
     )
     records = cursor.fetchall()
-    return jsonify({"student": dict(student), "records": [dict(row) for row in records]})
+    return {"student": dict(student), "records": [dict(row) for row in records]}
 
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=5000, debug=True)
+    debug_mode = os.environ.get("FLASK_DEBUG", "").strip().lower() in ("1", "true", "yes")
+    if debug_mode:
+        app.run(
+            host=os.environ.get("HOST", "127.0.0.1"),
+            port=int(os.environ.get("PORT", "5000")),
+            debug=True,
+        )
+    else:
+        try:
+            from waitress import serve
+        except ImportError:
+            app.logger.error("Waitress is not installed. Use pip install -r requirements.txt.")
+            raise
+        serve(
+            app,
+            host=os.environ.get("HOST", "0.0.0.0"),
+            port=int(os.environ.get("PORT", "5000")),
+        )

@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="csrf-token" content="{{ csrf_token() }}" />
   <title>My profile · Event Attendance</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}" />
 </head>
@@ -16,6 +17,7 @@
       <img class="profile-photo" src="{{ url_for('static', filename=user.profile_photo) }}" alt="Current profile photo" />
     {% endif %}
     <form method="post" enctype="multipart/form-data">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
       <label>Profile photo (JPG, PNG, or WebP; up to 5 MB)
         <input type="file" name="profile_photo" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" />
       </label>

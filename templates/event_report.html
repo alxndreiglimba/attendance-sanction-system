@@ -20,19 +20,27 @@
   </header>
   <main class="panel">
     <section class="card">
-      <h2>Attendance and fine summary</h2>
+      <h2>{% if role == "adviser" %}{{ program }} attendance summary{% else %}Attendance and fine summary{% endif %}</h2>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>Institute</th><th>Program</th><th>Sex</th><th>Students</th><th>Present records</th><th>Absent records</th><th>Fine total</th></tr></thead>
+          {% if role == "adviser" %}
+            <thead><tr><th>Students</th><th>Present records</th><th>Absent records</th></tr></thead>
+          {% else %}
+            <thead><tr><th>Institute</th><th>Program</th><th>Sex</th><th>Students</th><th>Present records</th><th>Absent records</th><th>Fine total</th></tr></thead>
+          {% endif %}
           <tbody>
             {% for row in summary %}
+              {% if role == "adviser" %}
+                <tr><td>{{ row.student_count or 0 }}</td><td>{{ row.present_count or 0 }}</td><td>{{ row.absent_count or 0 }}</td></tr>
+              {% else %}
               <tr>
                 <td>{{ row.institute }}</td><td>{{ row.program }}</td><td>{{ row.sex }}</td>
                 <td>{{ row.student_count }}</td><td>{{ row.present_count or 0 }}</td><td>{{ row.absent_count or 0 }}</td>
                 <td>{{ "%.2f"|format(row.fine_total|float) }}</td>
               </tr>
+              {% endif %}
             {% else %}
-              <tr><td colspan="7">No attendance records are available for this report.</td></tr>
+              <tr><td colspan="{{ 3 if role == 'adviser' else 7 }}">No attendance records are available for this report.</td></tr>
             {% endfor %}
           </tbody>
         </table>
@@ -50,9 +58,20 @@
       <h2>Student records</h2>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>Student ID</th><th>Name</th><th>Institute</th><th>Program</th><th>Sex</th><th>Session</th><th>Status</th><th>Check-in</th><th>Check-out</th><th>Fine</th></tr></thead>
+          {% if role == "adviser" %}
+            <thead><tr><th>Student ID</th><th>Name</th><th>Session</th><th>Status</th><th>Marked at</th><th>Check-in</th><th>Check-out</th></tr></thead>
+          {% else %}
+            <thead><tr><th>Student ID</th><th>Name</th><th>Institute</th><th>Program</th><th>Sex</th><th>Session</th><th>Status</th><th>Check-in</th><th>Check-out</th><th>Fine</th></tr></thead>
+          {% endif %}
           <tbody>
             {% for row in records %}
+              {% if role == "adviser" %}
+                <tr>
+                  <td>{{ row.student_id }}</td><td>{{ row.full_name }}</td>
+                  <td>{{ row.session_name or "Legacy event attendance" }}</td><td>{{ row.status }}</td>
+                  <td>{{ row.marked_at or "—" }}</td><td>{{ row.check_in_at or "—" }}</td><td>{{ row.check_out_at or "—" }}</td>
+                </tr>
+              {% else %}
               <tr>
                 <td>{{ row.student_id }}</td><td>{{ row.full_name }}</td><td>{{ row.institute or "Not specified" }}</td>
                 <td>{{ row.course or "Not specified" }}</td><td>{{ row.sex or "Not specified" }}</td>
@@ -60,8 +79,9 @@
                 <td>{{ row.check_in_at or "—" }}</td><td>{{ row.check_out_at or "—" }}</td>
                 <td>{{ "%.2f"|format(row.fine_amount|float) }} {{ row.fine_status }}</td>
               </tr>
+              {% endif %}
             {% else %}
-              <tr><td colspan="10">No student records are available.</td></tr>
+              <tr><td colspan="{{ 7 if role == 'adviser' else 10 }}">No student records are available.</td></tr>
             {% endfor %}
           </tbody>
         </table>

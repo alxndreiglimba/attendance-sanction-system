@@ -1,5 +1,6 @@
 import sys
 from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -10,24 +11,30 @@ from werkzeug.security import generate_password_hash
 
 
 class FakeDatabase:
+    def __init__(self):
+        self.committed = False
+
     def commit(self):
-        pass
+        self.committed = True
 
     def rollback(self):
         pass
 
 
 class FakeCursor:
-    def __init__(self, *, account=None, account_count=0, accounts=None):
+    def __init__(self, *, account=None, account_count=0, accounts=None, fetchone_values=None):
         self.account = account
         self.account_count = account_count
         self.accounts = accounts or []
+        self.fetchone_values = list(fetchone_values) if fetchone_values is not None else None
         self.statements = []
 
     def execute(self, statement, params=()):
         self.statements.append((statement, params))
 
     def fetchone(self):
+        if self.fetchone_values is not None:
+            return self.fetchone_values.pop(0) if self.fetchone_values else None
         statement = self.statements[-1][0]
         if "COUNT(*) AS n" in statement:
             return {"n": self.account_count}
@@ -61,7 +68,14 @@ class RoleAccountTests(unittest.TestCase):
         self.set_role("student")
         for path in ("/admin/dashboard", "/officer/dashboard", "/adviser/dashboard"):
             self.assertEqual(self.client.get(path).status_code, 403)
-        self.assertEqual(self.client.get("/student/dashboard").status_code, 302)
+        student_cursor = FakeCursor(account={"full_name": "Test Student", "course": "BSIT"})
+        with patch.object(system, "get_db", return_value=(FakeDatabase(), student_cursor)):
+            response = self.client.get("/student/dashboard")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"Welcome, Test Student", response.data)
+        self.assertNotIn(b"Look up", response.data)
+        self.assertEqual(self.client.get("/student-lookup").status_code, 302)
+        self.assertEqual(self.client.get("/api/lookup/OTHER-STUDENT").status_code, 403)
 
         for role, path in (
             ("admin", "/admin/dashboard"),
@@ -69,7 +83,17 @@ class RoleAccountTests(unittest.TestCase):
             ("adviser", "/adviser/dashboard"),
         ):
             self.set_role(role)
-            self.assertEqual(self.client.get(path).status_code, 200)
+            response = self.client.get(path)
+            self.assertEqual(response.status_code, 200)
+            if role == "admin":
+                self.assertIn(b"/static/app.js?v=", response.data)
+                self.assertIn(b'id="event-officer"', response.data)
+                self.assertIn(b'id="student-import-form"', response.data)
+            if role == "officer":
+                self.assertIn(b'data-role="officer"', response.data)
+                self.assertNotIn(b'id="event-officer"', response.data)
+                self.assertNotIn(b'id="student-import-form"', response.data)
+                self.assertIn(b"Read-only roster access", response.data)
 
     def test_student_registration_creates_a_pending_student_account(self):
         cursor = FakeCursor()
@@ -143,6 +167,99 @@ class RoleAccountTests(unittest.TestCase):
         account_query = cursor.statements[1]
         self.assertIn("LIMIT %s OFFSET %s", account_query[0])
         self.assertEqual(account_query[1][-2:], (10, 10))
+
+    def test_account_approval_updates_pending_account(self):
+        self.set_role("admin")
+        db = FakeDatabase()
+        cursor = FakeCursor(account={"id": 101, "role": "student", "is_active": 0})
+
+        with patch.object(system, "get_db", return_value=(db, cursor)):
+            response = self.client.post(
+                "/api/accounts/101/activation",
+                json={"is_active": True},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(
+            ("UPDATE users SET is_active = %s WHERE id = %s", (True, 101)),
+            cursor.statements,
+        )
+        self.assertTrue(db.committed)
+
+    def test_account_edit_and_delete_actions_execute(self):
+        self.set_role("admin")
+        current_account = {
+            "id": 101,
+            "username": "OFF-101",
+            "role": "officer",
+            "is_active": 1,
+        }
+        edit_db = FakeDatabase()
+        edit_cursor = FakeCursor(fetchone_values=[current_account, None])
+        with patch.object(system, "get_db", return_value=(edit_db, edit_cursor)):
+            edit_response = self.client.patch(
+                "/api/accounts/101",
+                json={
+                    "username": "OFF-101",
+                    "full_name": "Officer One",
+                    "course": "",
+                    "role": "officer",
+                },
+            )
+
+        self.assertEqual(edit_response.status_code, 200)
+        self.assertTrue(any("UPDATE users SET username" in sql for sql, _ in edit_cursor.statements))
+        self.assertTrue(edit_db.committed)
+
+        delete_db = FakeDatabase()
+        delete_cursor = FakeCursor(account=current_account)
+        with patch.object(system, "get_db", return_value=(delete_db, delete_cursor)):
+            delete_response = self.client.delete("/api/accounts/101")
+
+        self.assertEqual(delete_response.status_code, 200)
+        self.assertTrue(any("DELETE FROM users" in sql for sql, _ in delete_cursor.statements))
+        self.assertTrue(delete_db.committed)
+
+    def test_changing_an_officer_role_releases_assigned_events(self):
+        self.set_role("admin")
+        officer = {
+            "id": 101,
+            "username": "OFF-101",
+            "role": "officer",
+            "is_active": 1,
+        }
+        db = FakeDatabase()
+        cursor = FakeCursor(
+            accounts=[{"id": 7}],
+            fetchone_values=[officer, None],
+        )
+        with patch.object(system, "get_db", return_value=(db, cursor)):
+            response = self.client.patch(
+                "/api/accounts/101",
+                json={
+                    "username": "OFF-101",
+                    "full_name": "Officer One",
+                    "course": "",
+                    "role": "adviser",
+                },
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(
+            ("UPDATE events SET assigned_officer_id = NULL WHERE assigned_officer_id = %s", (101,)),
+            cursor.statements,
+        )
+        self.assertTrue(db.committed)
+
+    def test_secret_key_is_persistent_when_environment_key_is_not_configured(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(system, "APP_DIR", Path(directory)):
+                with patch.dict(system.os.environ, {"SECRET_KEY": ""}):
+                    first_key = system.load_secret_key()
+                    second_key = system.load_secret_key()
+
+            self.assertEqual(first_key, second_key)
+            self.assertEqual(len(first_key), 64)
 
 
 if __name__ == "__main__":

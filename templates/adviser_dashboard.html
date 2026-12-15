@@ -3,10 +3,11 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="csrf-token" content="{{ csrf_token() }}" />
   <title>Adviser dashboard · Event Attendance</title>
-  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}" />
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css', v=static_asset_version('style.css')) }}" />
 </head>
-<body>
+<body data-program="{{ program|e }}">
   <header class="topbar">
     <div>
       <p class="eyebrow">Adviser dashboard</p>
@@ -19,11 +20,72 @@
       <a class="ghost" href="{{ url_for('logout') }}">Sign out</a>
     </div>
   </header>
-  <main class="panel">
+  <main class="panel adviser-dashboard">
+    <section class="card adviser-program-card">
+      <div>
+        <p class="eyebrow">Assigned program</p>
+        {% if program %}
+          <h2>{{ program }}</h2>
+        {% else %}
+          <h2>Program not assigned</h2>
+          <p class="lede">Ask an Admin to set the Program / course field on your account. Attendance data is unavailable until a program is assigned.</p>
+        {% endif %}
+      </div>
+    </section>
+    <section class="stats" id="adviser-stats" aria-live="polite">
+      <div class="stat"><span>Students</span><strong>—</strong></div>
+      <div class="stat"><span>Events with attendance</span><strong>—</strong></div>
+      <div class="stat"><span>Present records</span><strong>—</strong></div>
+      <div class="stat"><span>Absent records</span><strong>—</strong></div>
+      <div class="stat"><span>Attendance rate</span><strong>—</strong></div>
+    </section>
+    <section class="card adviser-date-filters">
+      <h2>Overview period</h2>
+      <label>From <input id="adviser-start-date" type="date" /></label>
+      <label>To <input id="adviser-end-date" type="date" /></label>
+      <button type="button" id="apply-adviser-dates">Apply dates</button>
+      <button type="button" class="ghost" id="clear-adviser-dates">Clear dates</button>
+    </section>
     <section class="card">
-      <h2>Events</h2>
-      <p class="lede">View read-only attendance for the program assigned to your Adviser account. Set your program in the account's Program / course field.</p>
+      <h2>Program events</h2>
+      <p class="lede">Attendance details are limited to students in your assigned program. This dashboard is read-only.</p>
+      <div class="adviser-filters">
+        <label>Search events
+          <input id="adviser-event-search" type="search" placeholder="Title or location" autocomplete="off" />
+        </label>
+        <label>Event date
+          <input id="adviser-event-date" type="date" />
+        </label>
+        <label>Attendance status
+          <select id="adviser-event-status">
+            <option value="">All statuses</option>
+            <option value="upcoming">Upcoming</option>
+            <option value="open">Attendance open</option>
+            <option value="needs-finalization">Needs finalization</option>
+            <option value="finalized">Finalized</option>
+            <option value="unscheduled">Unscheduled</option>
+          </select>
+        </label>
+      </div>
       <div id="adviser-event-list" class="list"></div>
+    </section>
+    <section class="card">
+      <h2>Student attendance history</h2>
+      <p class="lede">Search by student ID or name within your assigned program.</p>
+      <form id="adviser-student-search" class="adviser-search">
+        <label>Student
+          <input name="q" type="search" maxlength="100" required placeholder="Student ID or name" autocomplete="off" />
+        </label>
+        <button type="submit">Search students</button>
+      </form>
+      <div id="adviser-student-results" class="list" aria-live="polite"></div>
+    </section>
+    <section id="adviser-history" class="card hidden">
+      <div class="row-between">
+        <h2 id="adviser-history-title">Student history</h2>
+        <button type="button" class="ghost small" id="close-adviser-history">Close</button>
+      </div>
+      <div id="adviser-history-list" class="list"></div>
     </section>
     <section class="card">
       <h2>Announcements</h2>
@@ -39,95 +101,18 @@
         <button type="button" class="ghost small" id="close-adviser-attendance">Close</button>
       </div>
       <p id="adviser-event-meta" class="meta"></p>
+      <label>Session
+        <select id="adviser-session-select"></select>
+      </label>
       <div id="adviser-attendance-list" class="list"></div>
+    </section>
+    <section class="card">
+      <h2>My attendance review requests</h2>
+      <p class="lede">Requests are reviewed by an Admin or the Officer responsible for the event. Submitting a request does not change attendance.</p>
+      <div id="adviser-correction-requests" class="list"></div>
     </section>
   </main>
   <p id="toast" class="toast hidden"></p>
-  <script>
-    const toast = document.getElementById("toast");
-    const eventsEl = document.getElementById("adviser-event-list");
-    const attendanceBox = document.getElementById("adviser-attendance");
-
-    function escapeHtml(value) {
-      const element = document.createElement("span");
-      element.textContent = value == null ? "" : String(value);
-      return element.innerHTML;
-    }
-
-    async function api(url) {
-      const response = await fetch(url);
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(data.error || "Request failed");
-      return data;
-    }
-
-    async function loadAnnouncements() {
-      const items = await api("/api/announcements");
-      document.getElementById("adviser-announcements").innerHTML = items.length
-        ? items.map((item) => `<article class="item"><h3>${escapeHtml(item.title)}</h3><p>${escapeHtml(item.body).replace(/\n/g, "<br>")}</p><p class="meta">Posted by ${escapeHtml(item.author)} · ${escapeHtml(item.created_at)}</p></article>`).join("")
-        : "<p class='lede'>No announcements have been published.</p>";
-    }
-
-    api("/api/weather").then((weather) => {
-      document.getElementById("adviser-weather").textContent =
-        `${weather.location}: ${weather.temperature}°C · humidity ${weather.humidity}%`;
-    }).catch((error) => {
-      document.getElementById("adviser-weather").textContent = error.message;
-    });
-
-    loadAnnouncements().catch((error) => {
-      toast.textContent = error.message;
-      toast.classList.remove("hidden");
-    });
-
-    async function showAttendance(eventId) {
-      const data = await api(`/api/events/${eventId}/attendance`);
-      document.getElementById("adviser-event-title").textContent = data.event.title;
-      document.getElementById("adviser-event-meta").textContent =
-        `${data.event.event_date} · ${data.students.length} students`;
-      const list = document.getElementById("adviser-attendance-list");
-      list.innerHTML = data.students.length
-        ? data.students.map((student) => `
-            <article class="item">
-              <h3>${escapeHtml(student.full_name)} ${student.attendance_status ? `<span class="pill ${escapeHtml(student.attendance_status)}">${escapeHtml(student.attendance_status)}</span>` : ""}</h3>
-              <p class="meta">${escapeHtml(student.student_id)} · ${escapeHtml(student.course || "No course")}${student.marked_at ? ` · ${escapeHtml(student.marked_at)}` : ""}</p>
-            </article>
-          `).join("")
-        : "<p class='lede'>No students are in the roster.</p>";
-      attendanceBox.classList.remove("hidden");
-      attendanceBox.scrollIntoView({ behavior: "smooth", block: "start" });
-    }
-
-    eventsEl.addEventListener("click", async (event) => {
-      const button = event.target instanceof Element ? event.target.closest("[data-event]") : null;
-      if (!button) return;
-      try {
-        await showAttendance(button.dataset.event);
-      } catch (error) {
-        toast.textContent = error.message;
-        toast.classList.remove("hidden");
-      }
-    });
-
-    document.getElementById("close-adviser-attendance").addEventListener("click", () => {
-      attendanceBox.classList.add("hidden");
-    });
-
-    api("/api/events").then((events) => {
-      eventsEl.innerHTML = events.length
-        ? events.map((item) => `
-            <article class="item">
-              <h3>${escapeHtml(item.title)}</h3>
-              <p class="meta">${escapeHtml(item.event_date)} · ${escapeHtml(item.location || "No location")} · Present ${Number(item.present_count) || 0} · Absent ${Number(item.absent_count) || 0}</p>
-              <button type="button" class="small" data-event="${Number(item.id)}">View attendance</button>
-              <a class="ghost small" href="/reports/events/${Number(item.id)}" target="_blank" rel="noopener">Print report</a>
-            </article>
-          `).join("")
-        : "<p class='lede'>No events yet.</p>";
-    }).catch((error) => {
-      toast.textContent = error.message;
-      toast.classList.remove("hidden");
-    });
-  </script>
+  <script src="{{ url_for('static', filename='adviser.js', v=static_asset_version('adviser.js')) }}"></script>
 </body>
 </html>

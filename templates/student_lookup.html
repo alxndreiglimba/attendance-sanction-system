@@ -3,23 +3,119 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Student lookup · Event Attendance</title>
+  <title>{% if is_student %}My Attendance{% else %}Student lookup{% endif %} · Event Attendance</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}" />
 </head>
-<body class="auth-body">
+<body class="{% if is_student %}student-dashboard-body{% else %}auth-body{% endif %}">
+  {% if is_student %}
+  <main class="student-dashboard">
+    <header class="student-welcome">
+      <div>
+        <p class="eyebrow">Student dashboard</p>
+        <h1>Welcome, {{ student.full_name or student_id }}</h1>
+        <p class="lede">Your attendance and sanction information, all in one place.</p>
+      </div>
+      <nav class="student-actions" aria-label="Account">
+        <a class="button secondary" href="{{ url_for('profile') }}">My profile</a>
+        <a class="button" href="{{ url_for('logout') }}">Log out</a>
+      </nav>
+    </header>
+
+    <section class="student-identity card" aria-label="Student account">
+      <span><strong>Student ID</strong>{{ student_id }}</span>
+      <span><strong>Program / course</strong>{{ student.course or "Not listed" }}</span>
+    </section>
+
+    <section class="student-summary" aria-label="Attendance summary">
+      <article class="student-stat card">
+        <span>Sessions attended</span>
+        <strong id="summary-attended">—</strong>
+      </article>
+      <article class="student-stat card">
+        <span>Absences</span>
+        <strong id="summary-absences">—</strong>
+      </article>
+      <article class="student-stat card">
+        <span>Outstanding sanctions</span>
+        <strong id="summary-outstanding">—</strong>
+      </article>
+    </section>
+
+    <section class="card student-attendance">
+      <div class="row-between">
+        <div>
+          <h2>My attendance history</h2>
+          <p class="lede">Only records connected to your student account are shown.</p>
+        </div>
+        <span id="attendance-loading" class="meta" aria-live="polite">Loading your records…</span>
+      </div>
+      <p id="lookup-error" class="banner error hidden" role="alert"></p>
+      <div id="lookup-result" class="hidden">
+        <div class="table-wrap">
+          <table class="student-attendance-table">
+            <thead>
+              <tr>
+                <th>Event</th>
+                <th>Date</th>
+                <th>Session</th>
+                <th>Attendance</th>
+                <th>Check-in</th>
+                <th>Check-out</th>
+                <th>Sanction</th>
+              </tr>
+            </thead>
+            <tbody id="attendance-rows"></tbody>
+          </table>
+        </div>
+        <p id="attendance-empty" class="student-empty hidden">No attendance records have been recorded for your account yet.</p>
+      </div>
+    </section>
+
+    <div class="student-support-grid">
+      <section class="card">
+        <h2>Announcements</h2>
+        <div id="student-announcements" class="list"></div>
+      </section>
+      <section class="card student-weather" aria-live="polite">
+        <h2>Current weather</h2>
+        <p id="student-weather">Loading weather…</p>
+      </section>
+    </div>
+  </main>
+  {% else %}
   <main class="auth-card wide">
     <p class="eyebrow">Student</p>
-    <h1>Check your attendance</h1>
-    <p class="lede">{% if is_student %}Your events, absences, and any sanction amount set by the owner.{% else %}Search a student's events, absences, and sanctions.{% endif %}</p>
+    <h1>Find student attendance</h1>
+    <p class="lede">Search a student's events, attendance, and sanctions.</p>
     <form id="lookup-form">
       <label>
         Student ID
-        <input id="lookup-id" value="{{ student_id }}" required placeholder="2024-001" {% if is_student %}readonly{% endif %} />
+        <input id="lookup-id" value="{{ student_id }}" required placeholder="2024-001" />
       </label>
       <button type="submit">Look up</button>
     </form>
-    <p id="lookup-error" class="banner error hidden"></p>
-    <div id="lookup-result" class="hidden"></div>
+    <p id="lookup-error" class="banner error hidden" role="alert"></p>
+    <section id="lookup-result" class="card hidden">
+      <h2 id="lookup-name"></h2>
+      <p id="lookup-meta" class="lede"></p>
+      <div class="table-wrap">
+        <table class="student-attendance-table">
+          <thead>
+            <tr>
+              <th>Event</th>
+              <th>Date</th>
+              <th>Session</th>
+              <th>Attendance</th>
+              <th>Check-in</th>
+              <th>Check-out</th>
+              <th>Sanction</th>
+            </tr>
+          </thead>
+          <tbody id="attendance-rows"></tbody>
+        </table>
+      </div>
+      <p id="attendance-empty" class="student-empty hidden">No attendance records have been recorded for this student yet.</p>
+    </section>
     <section class="card">
       <h2>Announcements</h2>
       <div id="student-announcements" class="list"></div>
@@ -28,69 +124,106 @@
       <strong>Current weather</strong>
       <span id="student-weather">Loading weather…</span>
     </section>
-    <p class="hint">
-      {% if is_student %}
-        <a href="{{ url_for('profile') }}">My profile</a> ·
-        <a href="{{ url_for('logout') }}">Log out</a>
-      {% else %}
-        <a href="{{ url_for('dashboard') }}">Back to dashboard</a>
-      {% endif %}
-    </p>
+    <p class="hint"><a href="{{ url_for('dashboard') }}">Back to dashboard</a></p>
   </main>
+  {% endif %}
+
   <script>
+    const isStudent = {{ is_student|tojson }};
     const form = document.getElementById("lookup-form");
     const errorEl = document.getElementById("lookup-error");
     const resultEl = document.getElementById("lookup-result");
+    const rowsEl = document.getElementById("attendance-rows");
+    const emptyEl = document.getElementById("attendance-empty");
+    const loadingEl = document.getElementById("attendance-loading");
 
-    async function lookup(event) {
-      if (event) event.preventDefault();
-      errorEl.classList.add("hidden");
-      resultEl.classList.add("hidden");
-      const id = document.getElementById("lookup-id").value.trim();
-      const response = await fetch("/api/lookup/" + encodeURIComponent(id));
-      const data = await response.json();
-      if (!response.ok) {
-        errorEl.textContent = data.error || "Not found.";
-        errorEl.classList.remove("hidden");
-        return;
-      }
-      resultEl.replaceChildren();
-      const heading = document.createElement("h2");
-      heading.textContent = data.student.full_name;
-      const studentMeta = document.createElement("p");
-      studentMeta.className = "lede";
-      studentMeta.textContent = `${data.student.student_id} · ${data.student.course || "No course listed"}`;
-      const list = document.createElement("ul");
-      list.className = "plain";
-      if (data.records.length) {
-        data.records.forEach((row) => {
-          const sanction = row.attendance_status === "absent"
-            ? (row.sanction_status === "paid"
-              ? "Sanction paid (" + Number(row.amount).toFixed(2) + ")"
-              : (row.amount > 0 ? "Pay " + Number(row.amount).toFixed(2) : "Amount not set yet"))
-            : "No sanction";
-          const item = document.createElement("li");
-          const eventName = document.createElement("strong");
-          eventName.textContent = row.title;
-          const session = row.session_name ? ` · ${row.session_name}` : "";
-          const checkTimes = [
-            row.check_in_at ? `In ${row.check_in_at}` : "",
-            row.check_out_at ? `Out ${row.check_out_at}` : "",
-          ].filter(Boolean).join(" · ");
-          item.append(eventName, ` · ${row.event_date}${session}`, document.createElement("br"), `${row.attendance_status} · ${sanction}`, checkTimes ? ` · ${checkTimes}` : "");
-          list.append(item);
-        });
-      } else {
-        const item = document.createElement("li");
-        item.textContent = "No attendance records yet.";
-        list.append(item);
-      }
-      resultEl.append(heading, studentMeta, list);
-      resultEl.classList.remove("hidden");
+    function formatAmount(value) {
+      const amount = Number(value);
+      return Number.isFinite(amount) ? amount.toFixed(2) : "0.00";
     }
 
-    form.addEventListener("submit", lookup);
-    if (document.getElementById("lookup-id").value) lookup();
+    function renderAttendance(data) {
+      rowsEl.replaceChildren();
+      const records = data.records || [];
+      records.forEach((record) => {
+        const row = document.createElement("tr");
+        const attendance = record.attendance_status || "Not recorded";
+        const amount = record.amount == null ? null : formatAmount(record.amount);
+        let sanction = "—";
+        if (attendance === "absent") {
+          if (record.sanction_status === "paid") {
+            sanction = `Paid${amount === null ? "" : ` · ${amount}`}`;
+          } else if (amount !== null) {
+            sanction = `Unpaid · ${amount}`;
+          } else {
+            sanction = "Amount not set";
+          }
+        }
+        const values = [
+          record.title || "Event",
+          record.event_date || "—",
+          record.session_name || "Main event",
+          attendance,
+          record.check_in_at || "—",
+          record.check_out_at || "—",
+          sanction,
+        ];
+        values.forEach((value) => {
+          const cell = document.createElement("td");
+          cell.textContent = value;
+          row.append(cell);
+        });
+        rowsEl.append(row);
+      });
+
+      emptyEl.classList.toggle("hidden", records.length > 0);
+      resultEl.classList.remove("hidden");
+      if (isStudent) {
+        const attended = records.filter((record) => record.attendance_status === "present").length;
+        const absences = records.filter((record) => record.attendance_status === "absent").length;
+        const outstanding = records.reduce((sum, record) => {
+          if (record.attendance_status !== "absent" || record.sanction_status === "paid") return sum;
+          const amount = Number(record.amount);
+          return Number.isFinite(amount) ? sum + amount : sum;
+        }, 0);
+        document.getElementById("summary-attended").textContent = attended;
+        document.getElementById("summary-absences").textContent = absences;
+        document.getElementById("summary-outstanding").textContent = outstanding.toFixed(2);
+      } else {
+        document.getElementById("lookup-name").textContent = data.student.full_name;
+        document.getElementById("lookup-meta").textContent =
+          `${data.student.student_id} · ${data.student.course || "No course listed"}`;
+      }
+    }
+
+    async function loadAttendance(url) {
+      errorEl.classList.add("hidden");
+      if (loadingEl) loadingEl.textContent = "Loading your records…";
+      try {
+        const response = await fetch(url);
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "Could not load attendance.");
+        renderAttendance(data);
+      } catch (error) {
+        errorEl.textContent = error.message || "Could not load attendance.";
+        errorEl.classList.remove("hidden");
+      } finally {
+        if (loadingEl) loadingEl.textContent = "";
+      }
+    }
+
+    if (isStudent) {
+      loadAttendance("/api/me/attendance");
+    } else {
+      form.addEventListener("submit", (event) => {
+        event.preventDefault();
+        const id = document.getElementById("lookup-id").value.trim();
+        loadAttendance("/api/lookup/" + encodeURIComponent(id));
+      });
+      if (document.getElementById("lookup-id").value) {
+        loadAttendance("/api/lookup/" + encodeURIComponent(document.getElementById("lookup-id").value.trim()));
+      }
+    }
 
     async function loadStudentUpdates() {
       const response = await fetch("/api/announcements");

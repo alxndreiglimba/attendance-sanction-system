@@ -1,13 +1,22 @@
 const toast = document.getElementById("toast");
+const isAdmin = document.body.dataset.role === "admin";
+const canReviewAdviserRequests = ["admin", "officer"].includes(document.body.dataset.role);
 let currentAttendanceEventId = null;
 let currentAttendanceSessionId = null;
 let currentAccountPage = 1;
 let currentSessionEventId = null;
+let currentRosterPage = 1;
+let currentRosterPageSize = 25;
+let rosterSearchTimer = null;
+let toastTimeout = null;
+let cachedEvents = [];
+let activeOfficers = [];
 
 function showToast(message) {
   toast.textContent = message;
   toast.classList.remove("hidden");
-  setTimeout(() => toast.classList.add("hidden"), 2200);
+  window.clearTimeout(toastTimeout);
+  toastTimeout = window.setTimeout(() => toast.classList.add("hidden"), 5000);
 }
 
 function escapeHtml(value) {
@@ -17,13 +26,21 @@ function escapeHtml(value) {
 }
 
 async function api(url, options = {}) {
+  const csrfToken = document.querySelector('meta[name="csrf-token"]')?.content;
+  const headers = {
+    "Content-Type": "application/json",
+    ...(csrfToken ? { "X-CSRF-Token": csrfToken } : {}),
+    ...(options.headers || {}),
+  };
   const response = await fetch(url, {
-    headers: { "Content-Type": "application/json", ...(options.headers || {}) },
     ...options,
+    headers,
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
-    throw new Error(data.error || "Request failed");
+    throw new Error(data.error || (response.status >= 500
+      ? "The server could not complete this request. Please try again or contact an administrator."
+      : `Request failed (${response.status}).`));
   }
   return data;
 }
@@ -44,6 +61,9 @@ document.querySelectorAll(".tabs button").forEach((button) => {
     }
     if (button.dataset.tab === "announcements") {
       loadAnnouncements().catch((error) => showToast(error.message));
+    }
+    if (button.dataset.tab === "adviser-requests") {
+      loadAdviserCorrectionRequests().catch((error) => showToast(error.message));
     }
   });
 });
@@ -84,30 +104,88 @@ async function loadAnnouncements() {
     : "<p class='lede'>No announcements have been published.</p>";
 }
 
-async function loadStudents(eventId = document.getElementById("roster-event-select").value) {
-  let students;
+async function loadStudents(eventId = document.getElementById("roster-event-select")?.value || "", page = currentRosterPage) {
   const meta = document.getElementById("roster-event-meta");
+  const container = document.getElementById("student-list");
+  const pagination = document.getElementById("roster-pagination");
+  if (!container || !pagination) return;
+
+  let students = [];
+  let total = 0;
+  let pages = 1;
+
   if (eventId) {
     const data = await api(`/api/events/${eventId}/attendance`);
     students = data.students.filter((student) => student.attendance_status);
-    meta.textContent = `${students.length} student${students.length === 1 ? "" : "s"} recorded for ${data.event.title}.`;
+    const query = document.getElementById("roster-search")?.value.trim().toLowerCase() || "";
+    const course = document.getElementById("roster-course-filter")?.value || "";
+    const institute = document.getElementById("roster-institute-filter")?.value.trim().toLowerCase() || "";
+    students = students.filter((student) => {
+      const matchesQuery = !query ||
+        `${student.student_id} ${student.full_name}`.toLowerCase().includes(query);
+      const matchesCourse = !course || (student.course || "") === course;
+      const matchesInstitute = !institute || (student.institute || "").toLowerCase().includes(institute);
+      return matchesQuery && matchesCourse && matchesInstitute;
+    });
+    total = students.length;
+    pages = Math.max(1, Math.ceil(total / currentRosterPageSize));
+    currentRosterPage = Math.min(page, pages);
+    students = students.slice((currentRosterPage - 1) * currentRosterPageSize, currentRosterPage * currentRosterPageSize);
+    meta.textContent = `${total} student${total === 1 ? "" : "s"} recorded for ${data.event.title}.`;
   } else {
-    students = await api("/api/students");
-    meta.textContent = "Showing all students in the roster.";
+    const params = new URLSearchParams();
+    params.set("page", String(page));
+    params.set("page_size", String(currentRosterPageSize));
+    const query = document.getElementById("roster-search")?.value.trim() || "";
+    const course = document.getElementById("roster-course-filter")?.value || "";
+    const institute = document.getElementById("roster-institute-filter")?.value.trim() || "";
+    if (query) params.set("q", query);
+    if (course) params.set("course", course);
+    if (institute) params.set("institute", institute);
+    const result = await api(`/api/students?${params.toString()}`);
+    students = result.students;
+    total = result.total;
+    pages = result.pages;
+    currentRosterPage = result.page;
+    meta.textContent = `${total} student${total === 1 ? "" : "s"} in the roster.`;
   }
-  document.getElementById("student-list").innerHTML = students.length
-    ? students.map((student) => `
-        <article class="item">
-          <h3>${student.full_name}${student.attendance_status ? ` <span class="pill ${student.attendance_status}">${student.attendance_status}</span>` : ""}</h3>
-          <p class="meta">${student.student_id} · ${student.course || "No course"}${student.marked_at ? ` · Recorded ${student.marked_at}` : ""}</p>
-          <div class="actions">
-            <button class="ghost small danger" data-del-student="${student.id}">Remove</button>
-          </div>
-        </article>
-      `).join("")
+
+  container.innerHTML = students.length
+    ? `<div class="table-wrap"><table>
+        <thead>
+          <tr>
+            <th scope="col">Student</th>
+            <th scope="col">Student ID</th>
+            <th scope="col">Program</th>
+            <th scope="col">Institute</th>
+            <th scope="col">Sex</th>
+            <th scope="col">Attendance</th>
+            ${isAdmin ? "<th scope='col'>Action</th>" : ""}
+          </tr>
+        </thead>
+        <tbody>
+          ${students.map((student) => `
+            <tr>
+              <td><span class="roster-name">${escapeHtml(student.full_name)}</span></td>
+              <td>${escapeHtml(student.student_id)}</td>
+              <td>${student.course ? `<span class="pill">${escapeHtml(student.course)}</span>` : '<span class="meta">Not assigned</span>'}</td>
+              <td>${escapeHtml(student.institute || "-")}</td>
+              <td>${escapeHtml(student.sex ? student.sex[0].toUpperCase() + student.sex.slice(1) : "-")}</td>
+              <td>${student.attendance_status ? `<span class="pill ${student.attendance_status}">${escapeHtml(student.attendance_status)}</span>${student.marked_at ? `<span class="meta"><br>${escapeHtml(student.marked_at)}</span>` : ""}` : '<span class="meta">No record</span>'}</td>
+              ${isAdmin ? `<td><button type="button" class="ghost small danger" data-del-student="${student.id}" aria-label="Remove ${escapeHtml(student.full_name)}">Remove</button></td>` : ""}
+            </tr>
+          `).join("")}
+        </tbody>
+      </table></div>`
     : eventId
       ? "<p class='lede'>No attendance has been recorded for this event yet.</p>"
       : "<p class='lede'>No students yet. Import a student list to add students to the roster.</p>";
+
+  pagination.innerHTML = `
+    <span class="meta">${total} result${total === 1 ? "" : "s"} · Page ${currentRosterPage} of ${pages}</span>
+    <button type="button" class="ghost small" data-roster-page="${Math.max(1, currentRosterPage - 1)}" ${currentRosterPage <= 1 ? "disabled" : ""}>Previous</button>
+    <button type="button" class="ghost small" data-roster-page="${Math.min(pages, currentRosterPage + 1)}" ${currentRosterPage >= pages ? "disabled" : ""}>Next</button>
+  `;
 }
 
 async function loadAccounts(page = currentAccountPage) {
@@ -136,7 +214,7 @@ async function loadAccounts(page = currentAccountPage) {
               <input data-account-course value="${escapeHtml(account.course)}" />
             </label>
             <label>Role
-              <select data-account-role>
+              <select data-account-role data-original-role="${escapeHtml(account.role)}">
                 ${["admin", "officer", "adviser", "student"].map((roleName) =>
                   `<option value="${roleName}" ${account.role === roleName ? "selected" : ""}>${roleName[0].toUpperCase()}${roleName.slice(1)}</option>`
                 ).join("")}
@@ -187,7 +265,35 @@ function updateRosterEventOptions(events) {
 }
 
 document.getElementById("roster-event-select").addEventListener("change", (event) => {
+  currentRosterPage = 1;
   loadStudents(event.currentTarget.value).catch((error) => showToast(error.message));
+});
+
+const rosterSearch = document.getElementById("roster-search");
+if (rosterSearch) {
+  rosterSearch.addEventListener("input", () => {
+    currentRosterPage = 1;
+    window.clearTimeout(rosterSearchTimer);
+    rosterSearchTimer = window.setTimeout(() => {
+      loadStudents(document.getElementById("roster-event-select").value, 1)
+        .catch((error) => showToast(error.message));
+    }, 250);
+  });
+}
+
+document.getElementById("roster-course-filter").addEventListener("change", () => {
+  currentRosterPage = 1;
+  loadStudents(document.getElementById("roster-event-select").value, 1)
+    .catch((error) => showToast(error.message));
+});
+
+document.getElementById("roster-institute-filter").addEventListener("input", () => {
+  currentRosterPage = 1;
+  window.clearTimeout(rosterSearchTimer);
+  rosterSearchTimer = window.setTimeout(() => {
+    loadStudents(document.getElementById("roster-event-select").value, 1)
+      .catch((error) => showToast(error.message));
+  }, 250);
 });
 
 const accountSearch = document.getElementById("account-search");
@@ -218,67 +324,231 @@ if (accountSearch) {
   });
 }
 
-document.getElementById("student-import-form").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const form = event.currentTarget;
-  const submitButton = form.querySelector('button[type="submit"]');
-  submitButton.disabled = true;
-  try {
-    const response = await fetch("/api/students/import", {
-      method: "POST",
-      body: new FormData(form),
-    });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) {
-      throw new Error(data.error || "Could not import student list.");
+const studentImportForm = document.getElementById("student-import-form");
+if (studentImportForm) {
+  studentImportForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const submitButton = form.querySelector('button[type="submit"]');
+    const status = document.getElementById("student-import-status");
+    submitButton.disabled = true;
+    status.className = "banner";
+    status.classList.remove("hidden", "error", "success");
+    status.textContent = "Importing student workbook…";
+    try {
+      const csrfToken = document.querySelector('meta[name="csrf-token"]')?.content;
+      const formData = new FormData(form);
+      if (csrfToken) formData.set("csrf_token", csrfToken);
+      const response = await fetch("/api/students/import", {
+        method: "POST",
+        headers: csrfToken ? { "X-CSRF-Token": csrfToken } : {},
+        body: formData,
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(data.error || "Could not import student list.");
+      }
+      form.reset();
+      document.getElementById("student-import-filename").textContent = "Choose a file or drop it here";
+      status.className = "banner success";
+      status.textContent = `Import complete: ${data.imported} processed — ${data.added} added, ${data.updated} updated.`;
+      document.getElementById("roster-event-select").value = "";
+      currentRosterPage = 1;
+      await Promise.all([loadStudents(), loadStats()]);
+    } catch (error) {
+      status.className = "banner error";
+      status.textContent = error.message;
+    } finally {
+      submitButton.disabled = false;
     }
-    form.reset();
-    document.getElementById("roster-event-select").value = "";
-    showToast(`Import complete: ${data.added} added, ${data.updated} updated`);
-    await Promise.all([loadStudents(), loadStats()]);
-  } catch (error) {
-    showToast(error.message);
-  } finally {
-    submitButton.disabled = false;
-  }
-});
+  });
 
-async function loadEvents() {
-  const events = await api("/api/events");
-  updateRosterEventOptions(events);
-  document.getElementById("event-list").innerHTML = events.length
-    ? events.map((event) => `
-        <article class="item">
-          <h3>${escapeHtml(event.title)}</h3>
+  const studentImportFile = document.getElementById("student-import-file");
+  const studentImportFilename = document.getElementById("student-import-filename");
+  const studentImportDropzone = document.getElementById("student-import-dropzone");
+
+  function setSelectedWorkbook(file) {
+    if (!file) return;
+    if (!file.name.toLowerCase().endsWith(".xlsx")) {
+      document.getElementById("student-import-status").className = "banner error";
+      document.getElementById("student-import-status").textContent = "Please choose an Excel .xlsx workbook.";
+      studentImportFile.value = "";
+      studentImportFilename.textContent = "Choose a file or drop it here";
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      document.getElementById("student-import-status").className = "banner error";
+      document.getElementById("student-import-status").textContent = "The workbook must be 10 MB or smaller.";
+      studentImportFile.value = "";
+      studentImportFilename.textContent = "Choose a file or drop it here";
+      return;
+    }
+    document.getElementById("student-import-status").className = "banner hidden";
+    studentImportFilename.textContent = `${file.name} · ${Math.max(1, Math.ceil(file.size / 1024))} KB`;
+  }
+
+  studentImportFile.addEventListener("change", () => setSelectedWorkbook(studentImportFile.files[0]));
+  ["dragenter", "dragover"].forEach((type) => {
+    studentImportDropzone.addEventListener(type, (event) => {
+      event.preventDefault();
+      studentImportDropzone.classList.add("dragover");
+    });
+  });
+  ["dragleave", "drop"].forEach((type) => {
+    studentImportDropzone.addEventListener(type, (event) => {
+      event.preventDefault();
+      studentImportDropzone.classList.remove("dragover");
+    });
+  });
+  studentImportDropzone.addEventListener("drop", (event) => {
+    const file = event.dataTransfer?.files?.[0];
+    if (!file) return;
+    const transfer = new DataTransfer();
+    transfer.items.add(file);
+    studentImportFile.files = transfer.files;
+    setSelectedWorkbook(file);
+  });
+}
+
+function getScheduleState(schedule, now = new Date()) {
+  if (schedule.finalized_at) return "finalized";
+  const startsAt = schedule.attendance_starts_at ? new Date(schedule.attendance_starts_at) : null;
+  const cutoffAt = schedule.attendance_cutoff_at ? new Date(schedule.attendance_cutoff_at) : null;
+  if (!startsAt || !cutoffAt || Number.isNaN(startsAt.getTime()) || Number.isNaN(cutoffAt.getTime())) {
+    return "unscheduled";
+  }
+  if (now < startsAt) return "upcoming";
+  if (now < cutoffAt) return "open";
+  return "needs-finalization";
+}
+
+function getEventState(event) {
+  const schedules = event.sessions?.length
+    ? event.sessions
+    : event.attendance_starts_at && event.attendance_cutoff_at
+      ? [event]
+      : [];
+  if (!schedules.length) return "unscheduled";
+  const states = schedules.map((schedule) => getScheduleState(schedule));
+  if (states.every((state) => state === "finalized")) return "finalized";
+  if (states.includes("needs-finalization")) return "needs-finalization";
+  if (states.includes("open")) return "open";
+  if (states.includes("upcoming")) return "upcoming";
+  return "unscheduled";
+}
+
+const eventStateLabels = {
+  upcoming: "Upcoming",
+  open: "Attendance open",
+  "needs-finalization": "Needs finalization",
+  finalized: "Finalized",
+  unscheduled: "Unscheduled",
+};
+
+function renderEvents() {
+  const search = document.getElementById("event-search")?.value.trim().toLowerCase() || "";
+  const selectedState = document.getElementById("event-status-filter")?.value || "";
+  const selectedDate = document.getElementById("event-date-filter")?.value || "";
+  const matchingEvents = cachedEvents.filter((event) => {
+    const matchesText = !search ||
+      `${event.title} ${event.location || ""}`.toLowerCase().includes(search);
+    return matchesText &&
+      (!selectedState || getEventState(event) === selectedState) &&
+      (!selectedDate || event.event_date === selectedDate);
+  });
+  const list = document.getElementById("event-list");
+  list.innerHTML = matchingEvents.length
+    ? matchingEvents.map((event) => {
+        const eventState = getEventState(event);
+        const statusPill = `<span class="pill event-status ${eventState}">${eventStateLabels[eventState]}</span>`;
+        const assignment = isAdmin
+          ? `<p class="meta">Assigned to ${escapeHtml(event.assigned_officer_name || "No Officer · shared")}</p>`
+          : "";
+        const assignmentControl = isAdmin
+          ? `<div class="event-assignment">
+               <label>Officer
+                 <select data-event-officer="${event.id}">
+                   <option value="">Unassigned · shared</option>
+                   ${activeOfficers.map((officer) => `
+                     <option value="${officer.id}" ${String(event.assigned_officer_id || "") === String(officer.id) ? "selected" : ""}>
+                       ${escapeHtml(officer.full_name || officer.username)}
+                     </option>
+                   `).join("")}
+                 </select>
+               </label>
+               <button type="button" class="ghost small" data-assign-event="${event.id}">Save assignment</button>
+             </div>`
+          : "";
+        const scheduleCards = event.sessions && event.sessions.length
+          ? `<div class="session-list">${event.sessions.map((schedule) => {
+              const state = getScheduleState(schedule);
+              const canTakeAttendance = !["upcoming", "finalized"].includes(state);
+              const checkInLink = state === "open"
+                ? `<a class="ghost small" href="/events/${event.id}/check-in?session_id=${schedule.id}" target="_blank" rel="noopener">Student check-in/out</a>`
+                : `<button type="button" class="ghost small" disabled title="Student check-in is available only during the scheduled window.">Check-in ${state === "upcoming" ? "not open" : "closed"}</button>`;
+              const finalizeButton = state === "finalized"
+                ? `<button type="button" class="ghost small" disabled>Finalized</button>`
+                : `<button type="button" class="ghost small" data-finalize="${event.id}" data-session="${schedule.id}" ${state !== "needs-finalization" ? "disabled title='Available after the attendance cutoff.'" : ""}>Finalize &amp; apply fines</button>`;
+              return `<article class="session-item">
+                <div class="row-between"><strong>${escapeHtml(schedule.session_name)}</strong><span class="pill event-status ${state}">${eventStateLabels[state]}</span></div>
+                <p class="meta">${escapeHtml(schedule.attendance_starts_at || "Not scheduled").replace("T", " ")} – ${escapeHtml(schedule.attendance_cutoff_at || "Not scheduled").replace("T", " ")} · Fine ${Number(schedule.fine_amount).toFixed(2)}</p>
+                <p class="meta">${schedule.recorded_count || 0}/${schedule.roster_count || 0} recorded · ${schedule.present_count || 0} present · ${schedule.absent_count || 0} absent</p>
+                <div class="actions">
+                  <button type="button" class="small" data-open-event="${event.id}" data-session="${schedule.id}" ${canTakeAttendance ? "" : "disabled"}>Take attendance</button>
+                  ${checkInLink}
+                  ${finalizeButton}
+                </div>
+              </article>`;
+            }).join("")}</div>`
+          : `<p class="meta">${event.attendance_starts_at && event.attendance_cutoff_at
+              ? `Check-in: ${escapeHtml(event.attendance_starts_at).replace("T", " ")} – ${escapeHtml(event.attendance_cutoff_at).replace("T", " ")}`
+              : "Student check-in is not scheduled."}</p>
+             <div class="actions">
+               <button type="button" class="small" data-open-event="${event.id}" ${["upcoming", "finalized"].includes(getScheduleState(event)) ? "disabled" : ""}>Take attendance</button>
+               ${getScheduleState(event) === "open" ? `<a class="ghost small" href="/events/${event.id}/check-in" target="_blank" rel="noopener">Student check-in</a>` : ""}
+             </div>`;
+        return `<article class="item">
+          <div class="row-between"><h3>${escapeHtml(event.title)}</h3>${statusPill}</div>
           <p class="meta">${escapeHtml(event.event_date)} · ${escapeHtml(event.location || "No location")} · Present ${event.present_count || 0} · Absent ${event.absent_count || 0}</p>
-          ${event.sessions && event.sessions.length
-            ? `<div class="session-list">${event.sessions.map((session) => `
-                <article class="session-item">
-                  <strong>${escapeHtml(session.session_name)}</strong>
-                  <p class="meta">${escapeHtml(session.attendance_starts_at).replace("T", " ")} – ${escapeHtml(session.attendance_cutoff_at).replace("T", " ")} · Fine ${Number(session.fine_amount).toFixed(2)}</p>
-                  <div class="actions">
-                    <button type="button" class="small" data-open-event="${event.id}" data-session="${session.id}">Take attendance</button>
-                    <a class="ghost small" href="/events/${event.id}/check-in?session_id=${session.id}" target="_blank" rel="noopener">Student check-in/out</a>
-                      <button type="button" class="ghost small" data-finalize="${event.id}" data-session="${session.id}">Finalize &amp; apply fines</button>
-                  </div>
-                </article>`).join("")}</div>`
-            : `<p class="meta">${event.attendance_starts_at && event.attendance_cutoff_at
-                ? `Check-in: ${escapeHtml(event.attendance_starts_at).replace("T", " ")} – ${escapeHtml(event.attendance_cutoff_at).replace("T", " ")}`
-                : "Student check-in is not scheduled."}</p>
-               <div class="actions">
-                 <button type="button" class="small" data-open-event="${event.id}">Take attendance</button>
-                 ${event.attendance_starts_at ? `<a class="ghost small" href="/events/${event.id}/check-in" target="_blank" rel="noopener">Student check-in</a>` : ""}
-               </div>`}
+          ${assignment}
+          ${scheduleCards}
           <div class="actions">
             <a class="ghost small" href="/events/${event.id}/student-lookup" target="_blank" rel="noopener">Student look-up</a>
             <a class="ghost small" href="/reports/events/${event.id}" target="_blank" rel="noopener">Print report</a>
-            <button type="button" class="ghost small" data-add-session="${event.id}">Add session</button>
-            <button class="ghost small danger" data-del-event="${event.id}">Delete</button>
+            <button type="button" class="ghost small" data-add-session="${event.id}" ${eventState === "finalized" ? "disabled title='All event sessions are finalized.'" : ""}>Add session</button>
+            ${isAdmin ? `<button type="button" class="ghost small danger" data-del-event="${event.id}">Delete</button>` : ""}
           </div>
-        </article>
-      `).join("")
-    : "<p class='lede'>No events yet. Create one to start taking attendance.</p>";
+          ${assignmentControl}
+        </article>`;
+      }).join("")
+    : cachedEvents.length
+      ? "<p class='lede'>No events match those filters.</p>"
+      : "<p class='lede'>No events yet. Create one to start taking attendance.</p>";
 }
+
+async function loadOfficers() {
+  if (!isAdmin) return;
+  activeOfficers = await api("/api/officers");
+  const select = document.getElementById("event-officer");
+  if (select) {
+    select.replaceChildren(new Option("Unassigned · shared with Officers", ""));
+    activeOfficers.forEach((officer) => {
+      select.add(new Option(officer.full_name || officer.username, officer.id));
+    });
+  }
+  renderEvents();
+}
+
+async function loadEvents() {
+  cachedEvents = await api("/api/events");
+  updateRosterEventOptions(cachedEvents);
+  renderEvents();
+}
+
+document.getElementById("event-search").addEventListener("input", renderEvents);
+document.getElementById("event-status-filter").addEventListener("change", renderEvents);
+document.getElementById("event-date-filter").addEventListener("change", renderEvents);
+window.setInterval(renderEvents, 60000);
 
 async function loadSanctions() {
   const sanctions = await api("/api/sanctions");
@@ -298,6 +568,72 @@ async function loadSanctions() {
     : "<p class='lede'>No sanctions. Mark a student absent on an event to create one.</p>";
 }
 
+async function loadAdviserCorrectionRequests() {
+  if (!canReviewAdviserRequests) return;
+  const status = document.getElementById("adviser-request-status").value;
+  const requests = await api(`/api/adviser/correction-requests?status=${encodeURIComponent(status)}`);
+  const list = document.getElementById("adviser-request-list");
+  list.innerHTML = requests.length
+    ? requests.map((request) => `
+        <article class="item">
+          <div class="row-between">
+            <h3>${escapeHtml(request.student_name)} · ${escapeHtml(request.event_title)}</h3>
+            <span class="pill ${escapeHtml(request.status)}">${escapeHtml(request.status)}</span>
+          </div>
+          <p class="meta">${escapeHtml(request.student_id)} · ${escapeHtml(request.event_date)}${request.session_name ? ` · ${escapeHtml(request.session_name)}` : ""} · Requested by ${escapeHtml(request.requester_name)}</p>
+          <p class="meta">Recorded status: ${escapeHtml(request.current_status || "Not recorded")} · Adviser requested: ${escapeHtml(request.requested_status)}</p>
+          <p>${escapeHtml(request.reason)}</p>
+          ${request.reviewer_note ? `<p class="meta">Review note: ${escapeHtml(request.reviewer_note)}</p>` : ""}
+          ${request.status === "pending" ? `
+            <form class="adviser-review-form" data-review-request="${Number(request.id)}">
+              <label>Review note
+                <textarea name="reviewer_note" minlength="3" maxlength="2000" rows="2" required placeholder="Record what you checked or why this was dismissed"></textarea>
+              </label>
+              <div class="actions">
+                <button type="submit" name="status" value="reviewed" class="small">Mark reviewed</button>
+                <button type="submit" name="status" value="dismissed" class="small ghost">Dismiss request</button>
+              </div>
+            </form>
+          ` : ""}
+        </article>
+      `).join("")
+    : "<p class='lede'>No Adviser review requests match this status.</p>";
+}
+
+const adviserRequestList = document.getElementById("adviser-request-list");
+if (adviserRequestList) {
+  adviserRequestList.addEventListener("submit", async (event) => {
+    if (!(event.target instanceof HTMLFormElement) || !event.target.matches(".adviser-review-form")) return;
+    event.preventDefault();
+    const form = event.target;
+    const button = event.submitter;
+    if (!button) return;
+    button.disabled = true;
+    try {
+      const formData = new FormData(form);
+      await api(`/api/adviser/correction-requests/${form.dataset.reviewRequest}/review`, {
+        method: "POST",
+        body: JSON.stringify({
+          status: button.value,
+          reviewer_note: formData.get("reviewer_note"),
+        }),
+      });
+      showToast(button.value === "reviewed" ? "Request marked reviewed" : "Request dismissed");
+      await loadAdviserCorrectionRequests();
+    } catch (error) {
+      showToast(error.message);
+    } finally {
+      button.disabled = false;
+    }
+  });
+  document.getElementById("refresh-adviser-requests").addEventListener("click", () => {
+    loadAdviserCorrectionRequests().catch((error) => showToast(error.message));
+  });
+  document.getElementById("adviser-request-status").addEventListener("change", () => {
+    loadAdviserCorrectionRequests().catch((error) => showToast(error.message));
+  });
+}
+
 async function openAttendance(eventId, sessionId = null) {
   const query = sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : "";
   const data = await api("/api/events/" + eventId + "/attendance" + query);
@@ -312,38 +648,65 @@ async function openAttendance(eventId, sessionId = null) {
     (data.session
       ? ` · Check-in ${data.session.attendance_starts_at.replace("T", " ")} – ${data.session.attendance_cutoff_at.replace("T", " ")}`
       : "");
-  const checkedInCount = data.students.filter(
-    (student) => student.attendance_status === "present"
-  ).length;
+  const presentCount = data.students.filter((student) => student.attendance_status === "present").length;
+  const absentCount = data.students.filter((student) => student.attendance_status === "absent").length;
+  const recordedCount = presentCount + absentCount;
+  const canModifyAttendance = !data.session ||
+    !["upcoming", "finalized"].includes(getScheduleState(data.session));
   document.getElementById("attendance-count").textContent =
-    `${checkedInCount} of ${data.students.length} students marked present`;
+    `${recordedCount}/${data.students.length} recorded · ${presentCount} present · ${absentCount} absent · ${data.students.length - recordedCount} unmarked`;
   document.getElementById("attendance-list").innerHTML = data.students.length
     ? data.students.map((student) => `
         <article class="item">
           <h3>${escapeHtml(student.full_name)} ${student.attendance_status ? `<span class="pill ${escapeHtml(student.attendance_status)}">${escapeHtml(student.attendance_status)}</span>` : ""}</h3>
           <p class="meta">${escapeHtml(student.student_id)} · ${escapeHtml(student.course || "No course")}${student.check_in_at ? ` · In ${escapeHtml(student.check_in_at)}` : ""}${student.check_out_at ? ` · Out ${escapeHtml(student.check_out_at)}` : ""}</p>
           <div class="actions">
-            <button class="small" data-mark="${student.id}" data-event="${eventId}" data-session="${currentAttendanceSessionId || ""}" data-status="present">Present</button>
-            <button class="small danger" data-mark="${student.id}" data-event="${eventId}" data-session="${currentAttendanceSessionId || ""}" data-status="absent">Absent / sanction</button>
+            <button class="small" data-mark="${student.id}" data-event="${eventId}" data-session="${currentAttendanceSessionId || ""}" data-status="present" ${canModifyAttendance ? "" : "disabled"}>Present</button>
+            <button class="small danger" data-mark="${student.id}" data-event="${eventId}" data-session="${currentAttendanceSessionId || ""}" data-status="absent" ${canModifyAttendance ? "" : "disabled"}>Absent / sanction</button>
           </div>
         </article>
       `).join("")
     : "<p class='lede'>There are no students in the roster yet. Import a student list from the Students tab to start taking attendance.</p>";
 }
 
+function hasValidAttendanceWindow(form) {
+  const startsAt = form.elements.namedItem("attendance_starts_at")?.value;
+  const cutoffAt = form.elements.namedItem("attendance_cutoff_at")?.value;
+  return Boolean(startsAt && cutoffAt && new Date(cutoffAt) > new Date(startsAt));
+}
+
 document.getElementById("event-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const form = event.currentTarget;
+  const submitButton = form.querySelector('button[type="submit"]');
+  const status = document.getElementById("event-form-status");
+  if (!hasValidAttendanceWindow(form)) {
+    status.className = "banner error";
+    status.textContent = "The attendance cutoff must be after the opening time.";
+    return;
+  }
+  submitButton.disabled = true;
+  submitButton.textContent = "Saving…";
+  status.className = "banner hidden";
   try {
-    await api("/api/events", {
+    const savedEvent = await api("/api/events", {
       method: "POST",
       body: JSON.stringify(Object.fromEntries(new FormData(form))),
     });
     form.reset();
-    showToast("Event saved");
-    await refresh();
+    status.className = "banner success";
+    status.textContent = `“${savedEvent.title}” was saved successfully.`;
+    try {
+      await Promise.all([loadEvents(), loadStats()]);
+    } catch (refreshError) {
+      status.textContent = `“${savedEvent.title}” was saved, but the list could not refresh: ${refreshError.message}`;
+    }
   } catch (error) {
-    showToast(error.message);
+    status.className = "banner error";
+    status.textContent = `Event was not saved: ${error.message}`;
+  } finally {
+    submitButton.disabled = false;
+    submitButton.textContent = "Save event";
   }
 });
 
@@ -351,6 +714,10 @@ const sessionForm = document.getElementById("session-form");
 sessionForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   if (!currentSessionEventId) return;
+  if (!hasValidAttendanceWindow(sessionForm)) {
+    showToast("The attendance cutoff must be after the opening time.");
+    return;
+  }
   try {
     await api(`/api/events/${currentSessionEventId}/sessions`, {
       method: "POST",
@@ -386,17 +753,45 @@ if (announcementForm) {
 document.body.addEventListener("click", async (event) => {
   const target = event.target instanceof Element ? event.target.closest("button") : null;
   if (!target) return;
+  const isAccountAction = Boolean(
+    target.dataset.accountSave ||
+    target.dataset.accountActivation ||
+    target.dataset.accountDelete
+  );
+  const isBusyAction = isAccountAction || Boolean(
+    target.dataset.assignEvent || target.dataset.delEvent || target.dataset.finalize
+  );
+  if (isBusyAction) target.disabled = true;
   try {
+    if (target.dataset.rosterPage) {
+      currentRosterPage = Number(target.dataset.rosterPage);
+      await loadStudents(document.getElementById("roster-event-select").value, currentRosterPage);
+      return;
+    }
     if (target.dataset.delStudent) {
+      const studentName = target.getAttribute("aria-label")?.replace(/^Remove\s+/, "") || "this student";
+      if (!window.confirm(`Remove ${studentName}? This may also remove their attendance and sanction history.`)) return;
       await api("/api/students/" + target.dataset.delStudent, { method: "DELETE" });
       showToast("Student removed");
       await refresh();
     }
     if (target.dataset.delEvent) {
+      const eventTitle = target.closest(".item")?.querySelector("h3")?.textContent || "this event";
+      if (!window.confirm(`Delete ${eventTitle}? Its sessions, attendance, and sanctions will also be deleted. This cannot be undone.`)) return;
       await api("/api/events/" + target.dataset.delEvent, { method: "DELETE" });
       showToast("Event deleted");
       document.getElementById("attendance-box").classList.add("hidden");
       await refresh();
+    }
+    if (target.dataset.assignEvent) {
+      const eventId = target.dataset.assignEvent;
+      const officerId = document.querySelector(`[data-event-officer="${eventId}"]`).value;
+      await api(`/api/events/${eventId}/assignment`, {
+        method: "POST",
+        body: JSON.stringify({ officer_id: officerId || null }),
+      });
+      showToast("Event assignment updated");
+      await loadEvents();
     }
     if (target.dataset.openEvent) {
       await openAttendance(target.dataset.openEvent, target.dataset.session || null);
@@ -409,12 +804,18 @@ document.body.addEventListener("click", async (event) => {
     if (target.dataset.finalize) {
       const eventId = target.dataset.finalize;
       const sessionId = target.dataset.session;
+      const sessionName = target.closest(".session-item")?.querySelector("strong")?.textContent || "this session";
+      if (!window.confirm(`Finalize ${sessionName}? Every unmarked student will be marked absent and the configured sanctions will be applied. This cannot be undone.`)) return;
       const result = await api(`/api/events/${eventId}/sessions/${sessionId}/finalize`, { method: "POST" });
       showToast(`Session finalized; ${result.newly_absent} students marked absent`);
       await refresh();
     }
     if (target.dataset.accountSave) {
       const row = target.closest("[data-account-row]");
+      const currentRole = row.querySelector("[data-account-role]").dataset.originalRole;
+      const newRole = row.querySelector("[data-account-role]").value;
+      if (currentRole === "officer" && newRole !== "officer" &&
+          !window.confirm("Changing this Officer's role will unassign their events and make them shared with other Officers. Continue?")) return;
       await api(`/api/accounts/${target.dataset.accountSave}`, {
         method: "PATCH",
         body: JSON.stringify({
@@ -428,6 +829,10 @@ document.body.addEventListener("click", async (event) => {
       await loadAccounts();
     }
     if (target.dataset.accountActivation) {
+      const row = target.closest("[data-account-row]");
+      const currentRole = row.querySelector("[data-account-role]").dataset.originalRole;
+      if (currentRole === "officer" && target.dataset.active === "false" &&
+          !window.confirm("Deactivating this Officer will unassign their events and make them shared with other Officers. Continue?")) return;
       await api(`/api/accounts/${target.dataset.accountActivation}/activation`, {
         method: "POST",
         body: JSON.stringify({ is_active: target.dataset.active === "true" }),
@@ -489,11 +894,13 @@ document.body.addEventListener("click", async (event) => {
     }
   } catch (error) {
     showToast(error.message);
+  } finally {
+    if (isBusyAction && target.isConnected) target.disabled = false;
   }
 });
 
 async function refresh() {
-  await Promise.all([loadStats(), loadEvents(), loadSanctions(), loadWeather()]);
+  await Promise.all([loadOfficers(), loadStats(), loadEvents(), loadSanctions(), loadWeather()]);
   await loadStudents();
 }
 

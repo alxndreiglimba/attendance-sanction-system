@@ -3,10 +3,11 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="csrf-token" content="{{ csrf_token() }}" />
   <title> · Event Attendance</title>
-  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}" />
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css', v=static_asset_version('style.css')) }}" />
 </head>
-<body>
+<body data-role="{{ role }}">
   <header class="topbar">
     <div>
       <p class="eyebrow">{{ "Owner console" if role == "admin" else "Officer console" }}</p>
@@ -31,6 +32,7 @@
     <button data-tab="events" class="active">Events</button>
     <button data-tab="students">Students</button>
     <button data-tab="sanctions">Sanctions</button>
+    {% if role in ["admin", "officer"] %}<button data-tab="adviser-requests">Adviser requests</button>{% endif %}
     <button data-tab="announcements">Announcements</button>
     {% if role == "admin" %}<button data-tab="accounts">Accounts</button>{% endif %}
   </nav>
@@ -41,17 +43,44 @@
         <h2>Hold an event</h2>
         <label>Title <input name="title" required placeholder="General assembly" /></label>
         <label>Date <input name="event_date" type="date" required /></label>
+        <label>Location <input name="location" placeholder="Main hall" /></label>
+        <h3 class="form-section-title">Attendance session</h3>
+        <label>Session name <input name="session_name" value="Main session" required /></label>
         <label>Attendance opens <input name="attendance_starts_at" type="datetime-local" required /></label>
         <label>Attendance cutoff <input name="attendance_cutoff_at" type="datetime-local" required /></label>
-        <label>First session name <input name="session_name" value="Main session" required /></label>
         <label>Fine per absence in this session <input name="fine_amount" type="number" min="0" step="0.01" value="0" /></label>
+        {% if role == "admin" %}
+        <label>Assign to Officer
+          <select name="assigned_officer_id" id="event-officer">
+            <option value="">Unassigned · shared with Officers</option>
+          </select>
+        </label>
+        {% endif %}
         <p class="hint">Use the server's local time. An absent student is assigned this session's fine. Students can check in and out during the session window.</p>
-        <label>Location <input name="location" placeholder="Main hall" /></label>
         <label>Notes <textarea name="notes" rows="3" placeholder="Optional details"></textarea></label>
         <button type="submit">Save event</button>
+        <div id="event-form-status" class="banner hidden" role="status" aria-live="polite"></div>
       </form>
       <div class="card grow">
-        <h2>All events</h2>
+        <h2>{% if role == "admin" %}All events{% else %}Your assigned and shared events{% endif %}</h2>
+        <div class="event-controls">
+          <label>Search events
+            <input id="event-search" type="search" placeholder="Title or location" autocomplete="off" />
+          </label>
+          <label>Status
+            <select id="event-status-filter">
+              <option value="">All statuses</option>
+              <option value="upcoming">Upcoming</option>
+              <option value="open">Attendance open</option>
+              <option value="needs-finalization">Needs finalization</option>
+              <option value="finalized">Finalized</option>
+              <option value="unscheduled">Unscheduled</option>
+            </select>
+          </label>
+          <label>Date
+            <input id="event-date-filter" type="date" />
+          </label>
+        </div>
         <div id="event-list" class="list"></div>
       </div>
     </div>
@@ -85,10 +114,10 @@
   <section id="panel-students" class="panel hidden">
     <div class="card">
       <h2>Student roster</h2>
-      <p class="lede">Import a student roster or add students automatically when they check in. Imported students will appear in event attendance lists.</p>
-      <form id="student-import-form" class="actions">
-        <label>
-          Program / course for this student list
+      <p class="lede">{% if role == "admin" %}Import, search, filter, and manage student records used by attendance and reports.{% else %}Search and filter the read-only roster used by attendance and reports.{% endif %}</p>
+      {% if role == "admin" %}
+      <form id="student-import-form" class="student-import-grid">
+        <label>Program / course
           <select name="course" required>
             <option value="">Choose a course</option>
             <option value="BSIT">BSIT</option>
@@ -96,20 +125,45 @@
             <option value="CRIMINOLOGY">CRIMINOLOGY</option>
           </select>
         </label>
-        <label>
-          Excel workbook (.xlsx)
-          <input type="file" name="file" accept=".xlsx" required />
+        <label class="import-dropzone" id="student-import-dropzone">
+          <span class="dropzone-title">Excel workbook (.xlsx)</span>
+          <span id="student-import-filename" class="dropzone-file">Choose a file or drop it here</span>
+          <input id="student-import-file" type="file" name="file" accept=".xlsx" required />
         </label>
-        <button type="submit" class="import-button">Import student list</button>
+        <button type="submit" class="import-button" id="student-import-submit">Import student list</button>
       </form>
-      <p class="hint">Use the first worksheet with <strong>Student ID</strong> and <strong>Full Name</strong> columns. Optional columns are <strong>Institute</strong> and <strong>Sex</strong> (male, female, or other). The selected program is assigned to every student. IDs with leading zeros should be stored as text in Excel.</p>
-      <label>Show students for
-        <select id="roster-event-select">
-          <option value="">All students</option>
-        </select>
-      </label>
+      <div id="student-import-status" class="banner hidden" role="status" aria-live="polite"></div>
+      <details class="import-guide">
+        <summary>Excel format guide</summary>
+        <p class="hint">Use the first worksheet with <strong>Student ID</strong> and <strong>Full Name</strong> columns. Optional columns are <strong>Institute</strong> and <strong>Sex</strong> (male, female, or other). The selected program is assigned to every student. IDs with leading zeros should be stored as text in Excel.</p>
+      </details>
+      {% else %}
+      <p class="lede">Read-only roster access. Contact an Admin to add, import, or remove student records.</p>
+      {% endif %}
+      <div class="roster-controls">
+        <label>Search
+          <input id="roster-search" type="search" placeholder="Name or student ID" autocomplete="off" />
+        </label>
+        <label>Program / course
+          <select id="roster-course-filter">
+            <option value="">All programs</option>
+            <option value="BSIT">BSIT</option>
+            <option value="BSOA">BSOA</option>
+            <option value="CRIMINOLOGY">CRIMINOLOGY</option>
+          </select>
+        </label>
+        <label>Institute
+          <input id="roster-institute-filter" type="text" placeholder="All institutes" />
+        </label>
+        <label>Show students for
+          <select id="roster-event-select">
+            <option value="">All students</option>
+          </select>
+        </label>
+      </div>
       <p class="meta" id="roster-event-meta"></p>
-      <div id="student-list" class="list"></div>
+      <div id="student-list" class="roster-results"></div>
+      <div id="roster-pagination" class="roster-pagination"></div>
     </div>
   </section>
 
@@ -135,6 +189,31 @@
       <div id="sanction-list" class="list"></div>
     </div>
   </section>
+
+  {% if role in ["admin", "officer"] %}
+  <section id="panel-adviser-requests" class="panel hidden">
+    <div class="card">
+      <div class="row-between">
+        <div>
+          <h2>Adviser attendance review requests</h2>
+          <p class="lede">Review an Adviser’s report. This records the review outcome but does not change attendance.</p>
+        </div>
+        <div class="actions">
+          <label>Request status
+            <select id="adviser-request-status">
+              <option value="pending">Pending</option>
+              <option value="reviewed">Reviewed</option>
+              <option value="dismissed">Dismissed</option>
+              <option value="all">All</option>
+            </select>
+          </label>
+          <button type="button" class="ghost small" id="refresh-adviser-requests">Refresh</button>
+        </div>
+      </div>
+      <div id="adviser-request-list" class="list"></div>
+    </div>
+  </section>
+  {% endif %}
 
   {% if role == "admin" %}
   <section id="panel-accounts" class="panel hidden">
@@ -178,6 +257,6 @@
   {% endif %}
 
   <p id="toast" class="toast hidden"></p>
-  <script src="{{ url_for('static', filename='app.js') }}"></script>
+  <script src="{{ url_for('static', filename='app.js', v=static_asset_version('app.js')) }}"></script>
 </body>
 </html>
