@@ -74,6 +74,21 @@ a { color: var(--accent-dark); }
   flex-wrap: wrap;
 }
 
+.dashboard-heading {
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+  min-width: 0;
+}
+
+.dashboard-avatar {
+  width: 56px;
+  height: 56px;
+  flex: 0 0 56px;
+  border-radius: 50%;
+  object-fit: cover;
+}
+
 .stats {
   width: min(1100px, calc(100% - 2rem));
   margin: 1rem auto 0;

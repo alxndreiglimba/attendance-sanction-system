@@ -10,10 +10,15 @@
   {% if is_student %}
   <main class="student-dashboard">
     <header class="student-welcome">
-      <div>
-        <p class="eyebrow">Student dashboard</p>
-        <h1>Welcome, {{ student.full_name or student_id }}</h1>
-        <p class="lede">Your attendance and sanction information, all in one place.</p>
+      <div class="dashboard-heading">
+        {% if student.profile_photo %}
+        <img class="dashboard-avatar" src="{{ url_for('static', filename=student.profile_photo) }}" alt="Profile photo for {{ student.full_name or student_id }}" />
+        {% endif %}
+        <div>
+          <p class="eyebrow">Student dashboard</p>
+          <h1>Welcome, {{ student.full_name or student_id }}</h1>
+          <p class="lede">Your attendance and sanction information, all in one place.</p>
+        </div>
       </div>
       <nav class="student-actions" aria-label="Account">
         <a class="button secondary" href="{{ url_for('profile') }}">My profile</a>
@@ -24,6 +29,27 @@
     <section class="student-identity card" aria-label="Student account">
       <span><strong>Student ID</strong>{{ student_id }}</span>
       <span><strong>Program / course</strong>{{ student.course or "Not listed" }}</span>
+    </section>
+
+    <section class="card student-events" aria-label="Upcoming announced events">
+      <h2>Upcoming announced events</h2>
+      <div class="list">
+        {% for event in upcoming_events %}
+          <article class="item">
+            <h3>{{ event.title }}</h3>
+            <p class="meta">{{ event.event_date }}{% if event.location %} · {{ event.location }}{% endif %}</p>
+            {% for event_session in event.sessions %}
+              <p class="meta">
+                {{ event_session.session_name }}:
+                {{ event_session.attendance_starts_at.replace("T", " ") }} –
+                {{ event_session.attendance_cutoff_at.replace("T", " ") }}
+              </p>
+            {% endfor %}
+          </article>
+        {% else %}
+          <p class="lede">No upcoming events have been announced yet.</p>
+        {% endfor %}
+      </div>
     </section>
 
     <section class="student-summary" aria-label="Attendance summary">

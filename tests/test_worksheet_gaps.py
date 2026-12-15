@@ -318,7 +318,7 @@ class WorksheetGapTests(unittest.TestCase):
 
     def test_adviser_dashboard_shows_program_scoped_features(self):
         self.set_role("adviser")
-        cursor = ScriptedCursor(fetchone_values=[{"course": "BSIT"}])
+        cursor = ScriptedCursor(fetchone_values=[{"profile_photo": None}, {"course": "BSIT"}])
         with patch.object(system, "get_db", return_value=(FakeDatabase(), cursor)):
             response = self.client.get("/adviser/dashboard")
 
@@ -558,6 +558,39 @@ class WorksheetGapTests(unittest.TestCase):
         self.assertTrue(any("UPDATE attendance_correction_requests" in sql for sql, _ in cursor.statements))
         self.assertTrue(any("INSERT INTO audit_log" in sql for sql, _ in cursor.statements))
         self.assertTrue(db.committed)
+
+    def test_student_dashboard_displays_upcoming_announced_events(self):
+        self.set_role("student")
+        student = {
+            "full_name": "Test Student",
+            "course": "BSIT",
+            "profile_photo": None,
+        }
+        event = {
+            "id": 7,
+            "title": "Campus Assembly",
+            "event_date": "2099-12-10",
+            "location": "Main Hall",
+        }
+        event_session = {
+            "session_name": "Morning session",
+            "attendance_starts_at": "2099-12-10T09:00",
+            "attendance_cutoff_at": "2099-12-10T10:00",
+        }
+        cursor = ScriptedCursor(
+            fetchone_values=[student],
+            fetchall_values=[[event], [event_session]],
+        )
+        with patch.object(system, "get_db", return_value=(FakeDatabase(), cursor)):
+            response = self.client.get("/student/dashboard")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"Upcoming announced events", response.data)
+        self.assertIn(b"Campus Assembly", response.data)
+        self.assertIn(b"Main Hall", response.data)
+        self.assertIn(b"Morning session", response.data)
+        self.assertTrue(any("FROM events" in sql for sql, _ in cursor.statements))
+        self.assertTrue(any("FROM event_sessions" in sql for sql, _ in cursor.statements))
 
     def test_student_attendance_api_uses_session_identity_and_hides_internal_notes(self):
         self.set_role("student")

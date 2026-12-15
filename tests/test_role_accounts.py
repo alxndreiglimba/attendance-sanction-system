@@ -68,11 +68,16 @@ class RoleAccountTests(unittest.TestCase):
         self.set_role("student")
         for path in ("/admin/dashboard", "/officer/dashboard", "/adviser/dashboard"):
             self.assertEqual(self.client.get(path).status_code, 403)
-        student_cursor = FakeCursor(account={"full_name": "Test Student", "course": "BSIT"})
+        student_cursor = FakeCursor(account={
+            "full_name": "Test Student",
+            "course": "BSIT",
+            "profile_photo": "uploads/profiles/student.webp",
+        })
         with patch.object(system, "get_db", return_value=(FakeDatabase(), student_cursor)):
             response = self.client.get("/student/dashboard")
         self.assertEqual(response.status_code, 200)
         self.assertIn(b"Welcome, Test Student", response.data)
+        self.assertIn(b"/static/uploads/profiles/student.webp", response.data)
         self.assertNotIn(b"Look up", response.data)
         self.assertEqual(self.client.get("/student-lookup").status_code, 302)
         self.assertEqual(self.client.get("/api/lookup/OTHER-STUDENT").status_code, 403)
@@ -83,8 +88,14 @@ class RoleAccountTests(unittest.TestCase):
             ("adviser", "/adviser/dashboard"),
         ):
             self.set_role(role)
-            response = self.client.get(path)
+            dashboard_cursor = FakeCursor(account={
+                "course": "BSIT",
+                "profile_photo": "uploads/profiles/avatar.webp",
+            })
+            with patch.object(system, "get_db", return_value=(FakeDatabase(), dashboard_cursor)):
+                response = self.client.get(path)
             self.assertEqual(response.status_code, 200)
+            self.assertIn(b"/static/uploads/profiles/avatar.webp", response.data)
             if role == "admin":
                 self.assertIn(b"/static/app.js?v=", response.data)
                 self.assertIn(b'id="event-officer"', response.data)
@@ -113,6 +124,23 @@ class RoleAccountTests(unittest.TestCase):
         insert = next(statement for statement, _ in cursor.statements if "INSERT INTO users" in statement)
         self.assertIn("'student', FALSE", insert)
         self.assertFalse(any("INSERT INTO users" in statement and "admin" in statement for statement, _ in cursor.statements))
+
+    def test_student_registration_rejects_an_existing_id_with_an_error(self):
+        cursor = FakeCursor(account={"id": 1})
+        with patch.object(system, "get_db", return_value=(FakeDatabase(), cursor)):
+            response = self.client.post(
+                "/register",
+                data={
+                    "student_id": "ST-100",
+                    "full_name": "Another Student",
+                    "course": "BSIT",
+                    "password": "student-password",
+                },
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"That ID number or username is already in use.", response.data)
+        self.assertFalse(any("INSERT INTO users" in statement for statement, _ in cursor.statements))
 
     def test_pending_student_is_not_allowed_to_log_in(self):
         cursor = FakeCursor(
@@ -167,6 +195,28 @@ class RoleAccountTests(unittest.TestCase):
         account_query = cursor.statements[1]
         self.assertIn("LIMIT %s OFFSET %s", account_query[0])
         self.assertEqual(account_query[1][-2:], (10, 10))
+
+    def test_admin_account_creation_rejects_an_existing_id(self):
+        self.set_role("admin")
+        cursor = FakeCursor(account={"id": 1})
+        with patch.object(system, "get_db", return_value=(FakeDatabase(), cursor)):
+            response = self.client.post(
+                "/api/accounts",
+                json={
+                    "username": "ST-100",
+                    "full_name": "Another Student",
+                    "course": "BSIT",
+                    "password": "student-password",
+                    "role": "student",
+                },
+            )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("already in use", response.get_json()["error"])
+        duplicate_query = cursor.statements[0][0]
+        self.assertIn("FROM users", duplicate_query)
+        self.assertIn("FROM students", duplicate_query)
+        self.assertFalse(any("INSERT INTO users" in statement for statement, _ in cursor.statements))
 
     def test_account_approval_updates_pending_account(self):
         self.set_role("admin")

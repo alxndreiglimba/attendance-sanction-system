@@ -529,6 +529,19 @@ def now_iso():
     return datetime.now().strftime("%Y-%m-%d %H:%M")
 
 
+def account_identifier_exists(cursor, username):
+    cursor.execute(
+        """
+        SELECT 1 FROM users WHERE username = %s
+        UNION ALL
+        SELECT 1 FROM students WHERE student_id = %s
+        LIMIT 1
+        """,
+        (username, username),
+    )
+    return cursor.fetchone() is not None
+
+
 def adviser_program(cursor):
     if session.get("role") != "adviser":
         return None
@@ -837,32 +850,37 @@ def register():
 
             if not username or not full_name:
                 error = "Required account details are missing."
+            elif account_identifier_exists(cursor, username):
+                error = "That ID number or username is already in use."
             else:
-                cursor.execute("SELECT 1 FROM users WHERE username = %s", (username,))
-                if cursor.fetchone():
-                    error = "That username or student ID is already in use."
-                else:
-                    try:
-                        cursor.execute(
-                            """
-                            INSERT INTO users (username, full_name, course, password_hash, role, is_active, created_at)
-                            VALUES (%s, %s, %s, %s, 'student', FALSE, %s)
-                            """,
-                            (username, full_name, course, generate_password_hash(password), now_iso()),
-                        )
-                        cursor.execute(
-                            """
-                            INSERT INTO students (student_id, full_name, course, created_at)
-                            VALUES (%s, %s, %s, %s)
-                            ON DUPLICATE KEY UPDATE full_name = VALUES(full_name), course = VALUES(course)
-                            """,
-                            (username, full_name, course, now_iso()),
-                        )
-                        db.commit()
-                        return redirect(url_for("login"))
-                    except mysql.connector.Error:
-                        db.rollback()
+                try:
+                    cursor.execute(
+                        """
+                        INSERT INTO users (username, full_name, course, password_hash, role, is_active, created_at)
+                        VALUES (%s, %s, %s, %s, 'student', FALSE, %s)
+                        """,
+                        (username, full_name, course, generate_password_hash(password), now_iso()),
+                    )
+                    cursor.execute(
+                        """
+                        INSERT INTO students (student_id, full_name, course, created_at)
+                        VALUES (%s, %s, %s, %s)
+                        """,
+                        (username, full_name, course, now_iso()),
+                    )
+                    db.commit()
+                    return redirect(url_for("login"))
+                except mysql.connector.IntegrityError as exception:
+                    db.rollback()
+                    if exception.errno == 1062:
+                        error = "That ID number or username is already in use."
+                    else:
+                        app.logger.exception("Failed to register student account.")
                         error = "An error occurred while creating the account."
+                except mysql.connector.Error:
+                    db.rollback()
+                    app.logger.exception("Failed to register student account.")
+                    error = "An error occurred while creating the account."
 
     return render_template("register.html", error=error)
 
@@ -881,25 +899,70 @@ def dashboard():
 @app.route("/admin/dashboard")
 @roles_required("admin")
 def admin_dashboard():
-    return render_template("dashboard.html", username=session.get("username"), role="admin")
+    _, cursor = get_db()
+    cursor.execute("SELECT profile_photo FROM users WHERE id = %s", (session["user_id"],))
+    user = cursor.fetchone()
+    return render_template(
+        "dashboard.html",
+        username=session.get("username"),
+        role="admin",
+        profile_photo=user["profile_photo"] if user else None,
+    )
 
 
 @app.route("/officer/dashboard")
 @roles_required("officer")
 def officer_dashboard():
-    return render_template("dashboard.html", username=session.get("username"), role="officer")
+    _, cursor = get_db()
+    cursor.execute("SELECT profile_photo FROM users WHERE id = %s", (session["user_id"],))
+    user = cursor.fetchone()
+    return render_template(
+        "dashboard.html",
+        username=session.get("username"),
+        role="officer",
+        profile_photo=user["profile_photo"] if user else None,
+    )
 
 
 @app.route("/adviser/dashboard")
 @roles_required("adviser")
 def adviser_dashboard():
     _, cursor = get_db()
+    cursor.execute("SELECT profile_photo FROM users WHERE id = %s", (session["user_id"],))
+    user = cursor.fetchone()
     return render_template(
         "adviser_dashboard.html",
         username=session.get("username"),
         role="adviser",
         program=adviser_program(cursor) or "",
+        profile_photo=user["profile_photo"] if user else None,
     )
+
+
+def upcoming_student_events(cursor):
+    cursor.execute(
+        """
+        SELECT id, title, event_date, location
+        FROM events
+        WHERE event_date >= %s
+        ORDER BY event_date ASC, id ASC
+        LIMIT 20
+        """,
+        (datetime.now().strftime("%Y-%m-%d"),),
+    )
+    events = [dict(row) for row in cursor.fetchall()]
+    for event in events:
+        cursor.execute(
+            """
+            SELECT session_name, attendance_starts_at, attendance_cutoff_at
+            FROM event_sessions
+            WHERE event_id = %s
+            ORDER BY attendance_starts_at, id
+            """,
+            (event["id"],),
+        )
+        event["sessions"] = [dict(row) for row in cursor.fetchall()]
+    return events
 
 
 @app.route("/student/dashboard")
@@ -907,7 +970,7 @@ def adviser_dashboard():
 def student_dashboard():
     _, cursor = get_db()
     cursor.execute(
-        "SELECT full_name, course FROM users WHERE id = %s",
+        "SELECT full_name, course, profile_photo FROM users WHERE id = %s",
         (session["user_id"],),
     )
     student = cursor.fetchone()
@@ -919,6 +982,7 @@ def student_dashboard():
         is_student=True,
         student=student,
         student_id=session.get("username", ""),
+        upcoming_events=upcoming_student_events(cursor),
     )
 
 
@@ -962,32 +1026,10 @@ def student_information():
         """
     )
     announcements = [dict(row) for row in cursor.fetchall()]
-    cursor.execute(
-        """
-        SELECT id, title, event_date, location
-        FROM events
-        WHERE event_date >= %s
-        ORDER BY event_date ASC, id ASC
-        LIMIT 20
-        """,
-        (datetime.now().strftime("%Y-%m-%d"),),
-    )
-    events = [dict(row) for row in cursor.fetchall()]
-    for event in events:
-        cursor.execute(
-            """
-            SELECT session_name, attendance_starts_at, attendance_cutoff_at
-            FROM event_sessions
-            WHERE event_id = %s
-            ORDER BY attendance_starts_at, id
-            """,
-            (event["id"],),
-        )
-        event["sessions"] = [dict(row) for row in cursor.fetchall()]
     return render_template(
         "student_information.html",
         announcements=announcements,
-        events=events,
+        events=upcoming_student_events(cursor),
     )
 
 
@@ -1165,9 +1207,8 @@ def create_account():
         return jsonify({"error": "Password must be at least 8 characters."}), 400
 
     db, cursor = get_db()
-    cursor.execute("SELECT 1 FROM users WHERE username = %s", (username,))
-    if cursor.fetchone():
-        return jsonify({"error": "That username or student ID is already in use."}), 400
+    if account_identifier_exists(cursor, username):
+        return jsonify({"error": "That ID number or username is already in use."}), 400
     try:
         cursor.execute(
             """
@@ -1181,13 +1222,14 @@ def create_account():
                 """
                 INSERT INTO students (student_id, full_name, course, created_at)
                 VALUES (%s, %s, %s, %s)
-                ON DUPLICATE KEY UPDATE full_name = VALUES(full_name), course = VALUES(course)
                 """,
                 (username, full_name, course, now_iso()),
             )
         db.commit()
-    except mysql.connector.Error:
+    except mysql.connector.Error as exception:
         db.rollback()
+        if exception.errno == 1062:
+            return jsonify({"error": "That ID number or username is already in use."}), 400
         app.logger.exception("Failed to create account.")
         return jsonify({"error": "Could not create the account."}), 500
     return jsonify({"ok": True}), 201
