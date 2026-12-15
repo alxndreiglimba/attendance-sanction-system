@@ -490,6 +490,41 @@ def safe_local_redirect(target):
     return target
 
 
+def student_information_base_url():
+    configured_base = app.config["STUDENT_RECORD_BASE_URL"]
+    if configured_base:
+        parsed_base = urllib.parse.urlsplit(configured_base)
+        if (
+            parsed_base.scheme not in ("http", "https")
+            or not parsed_base.netloc
+            or parsed_base.path not in ("", "/")
+            or parsed_base.query
+            or parsed_base.fragment
+            or parsed_base.username
+            or parsed_base.password
+        ):
+            app.logger.error("STUDENT_RECORD_BASE_URL must be an HTTP(S) origin without a path.")
+            raise ValueError("Student QR links are not configured correctly.")
+        return configured_base.rstrip("/")
+    return request.url_root.rstrip("/")
+
+
+def qr_svg_response(target_url):
+    qr_code = qrcode.QRCode(
+        version=None,
+        error_correction=qrcode.constants.ERROR_CORRECT_M,
+        box_size=8,
+        border=4,
+    )
+    qr_code.add_data(target_url)
+    qr_code.make(fit=True)
+    image = qr_code.make_image(image_factory=SvgPathImage)
+    response = Response(image.to_string(), mimetype="image/svg+xml")
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
+
+
 def now_iso():
     return datetime.now().strftime("%Y-%m-%d %H:%M")
 
@@ -915,57 +950,55 @@ def student_lookup_page():
     )
 
 
-@app.get("/student/records/<student_id>")
-@roles_required("student")
-def student_qr_records(student_id):
-    if student_id != session.get("username"):
-        abort(403)
-    return redirect(url_for("student_dashboard"))
-
-
-@app.get("/officer/students/<student_id>/qr.svg")
-@roles_required("officer")
-def officer_student_qr(student_id):
+@app.get("/student-information")
+def student_information():
     _, cursor = get_db()
     cursor.execute(
-        "SELECT id FROM students WHERE student_id = %s",
-        (student_id,),
+        """
+        SELECT id, title, body, created_at
+        FROM announcements
+        ORDER BY created_at DESC, id DESC
+        LIMIT 20
+        """
     )
-    if cursor.fetchone() is None:
-        abort(404)
-
-    configured_base = app.config["STUDENT_RECORD_BASE_URL"]
-    if configured_base:
-        parsed_base = urllib.parse.urlsplit(configured_base)
-        if (
-            parsed_base.scheme not in ("http", "https")
-            or not parsed_base.netloc
-            or parsed_base.path not in ("", "/")
-            or parsed_base.query
-            or parsed_base.fragment
-            or parsed_base.username
-            or parsed_base.password
-        ):
-            app.logger.error("STUDENT_RECORD_BASE_URL must be an HTTP(S) origin without a path.")
-            return jsonify({"error": "Student QR links are not configured correctly."}), 500
-        base_url = configured_base.rstrip("/")
-    else:
-        base_url = request.url_root.rstrip("/")
-
-    record_url = base_url + url_for("student_qr_records", student_id=student_id)
-    qr_code = qrcode.QRCode(
-        version=None,
-        error_correction=qrcode.constants.ERROR_CORRECT_M,
-        box_size=8,
-        border=4,
+    announcements = [dict(row) for row in cursor.fetchall()]
+    cursor.execute(
+        """
+        SELECT id, title, event_date, location
+        FROM events
+        WHERE event_date >= %s
+        ORDER BY event_date ASC, id ASC
+        LIMIT 20
+        """,
+        (datetime.now().strftime("%Y-%m-%d"),),
     )
-    qr_code.add_data(record_url)
-    qr_code.make(fit=True)
-    image = qr_code.make_image(image_factory=SvgPathImage)
-    response = Response(image.to_string(), mimetype="image/svg+xml")
-    response.headers["Cache-Control"] = "private, no-store"
-    response.headers["X-Content-Type-Options"] = "nosniff"
-    return response
+    events = [dict(row) for row in cursor.fetchall()]
+    for event in events:
+        cursor.execute(
+            """
+            SELECT session_name, attendance_starts_at, attendance_cutoff_at
+            FROM event_sessions
+            WHERE event_id = %s
+            ORDER BY attendance_starts_at, id
+            """,
+            (event["id"],),
+        )
+        event["sessions"] = [dict(row) for row in cursor.fetchall()]
+    return render_template(
+        "student_information.html",
+        announcements=announcements,
+        events=events,
+    )
+
+
+@app.get("/officer/student-information-qr.svg")
+@roles_required("officer")
+def officer_student_information_qr():
+    try:
+        target_url = student_information_base_url() + url_for("student_information")
+    except ValueError as error:
+        return jsonify({"error": str(error)}), 500
+    return qr_svg_response(target_url)
 
 
 @app.route("/profile", methods=["GET", "POST"])

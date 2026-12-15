@@ -22,7 +22,7 @@ A Flask and MySQL web app for managing school events, session-based attendance, 
 - Each absence creates a **sanction** at the session's configured amount. Admins/Officers can adjust the amount, add a note, and mark it **paid** when settled.
 - Admins/Officers can publish announcements. Signed-in users can read recent announcements and view cached current weather.
 - Printable event reports include attendance and sanction records grouped by institute, program/course, and sex.
-- Officers can display and print an individual student's QR code from the roster. Scanning opens that student's records after student sign-in; the student account must match the student ID in the QR.
+- Officers can display and print a shared student-information QR code. It opens public announcements and upcoming events; students sign in from that page to view their own attendance records.
 - Students sign in with their student ID and land on `/student/dashboard`. Their attendance page does not allow searching for other students. `/student-lookup` is available to Admins for roster lookups. New registrations remain pending until an administrator activates them.
 
 ## Worksheet implementation note
@@ -31,7 +31,7 @@ This repository is implemented with Flask/Python and MySQL, not Laravel. It now 
 
 The weather service uses Open-Meteo and defaults to Manila. Set `WEATHER_LATITUDE`, `WEATHER_LONGITUDE`, and `WEATHER_LOCATION_NAME` to use another location.
 
-For student QR codes, `STUDENT_RECORD_BASE_URL` can be set to the URL students can reach, for example `http://192.168.1.25:5000` on a shared local network or the deployed HTTPS origin. If it is unset, QR links use the host name through which the Officer opened the app. A QR created from `localhost` will not work on another device; open the Officer dashboard using the server's reachable LAN or public address.
+For the shared student-information QR code, `STUDENT_RECORD_BASE_URL` can be set to the URL students can reach, for example `http://192.168.1.25:5000` on a shared local network or the deployed HTTPS origin. If it is unset, the QR uses the host name through which the Officer opened the app. A QR created from `localhost` will not work on another device; open the Officer dashboard using the server's reachable LAN or public address.
 
 ## Run it
 

@@ -113,7 +113,12 @@
 
   <section id="panel-students" class="panel hidden">
     <div class="card">
-      <h2>Student roster</h2>
+      <div class="row-between">
+        <h2>Student roster</h2>
+        {% if role == "officer" %}
+        <button type="button" class="ghost small" data-student-info-qr>Show student information QR</button>
+        {% endif %}
+      </div>
       <p class="lede">{% if role == "admin" %}Import, search, filter, and manage student records used by attendance and reports.{% else %}Search and filter the read-only roster used by attendance and reports.{% endif %}</p>
       {% if role == "admin" %}
       <form id="student-import-form" class="student-import-grid">
@@ -168,20 +173,20 @@
   </section>
 
   {% if role == "officer" %}
-  <section id="student-qr-panel" class="card student-qr-panel hidden" aria-live="polite">
+  <section id="student-info-qr-panel" class="card student-qr-panel hidden" aria-live="polite">
     <div class="row-between">
       <div>
-        <p class="eyebrow">Student record QR</p>
-        <h2 id="student-qr-title"></h2>
+        <p class="eyebrow">Shared student information QR</p>
+        <h2 id="student-info-qr-title">Student information</h2>
       </div>
       <div class="actions">
-        <button type="button" class="small" id="print-student-qr">Print QR</button>
-        <button type="button" class="ghost small" id="close-student-qr">Close</button>
+        <button type="button" class="small" id="print-student-info-qr">Print QR</button>
+        <button type="button" class="ghost small" id="close-student-info-qr">Close</button>
       </div>
     </div>
-    <img id="student-qr-image" class="student-qr-image" alt="" />
-    <p class="lede">The student needs an active account with the matching student ID. After signing in, they see only their own attendance and sanction records.</p>
-    <a id="student-qr-record-link" class="ghost small" href="#">Open student record page</a>
+    <img id="student-info-qr-image" class="student-qr-image" alt="QR code for the public student information page" />
+    <p class="lede">Students can scan this shared code to view announcements and upcoming events. They can sign in to see their own attendance records.</p>
+    <a id="student-info-qr-link" class="ghost small" href="{{ url_for('student_information') }}">Open student information page</a>
   </section>
   {% endif %}
 

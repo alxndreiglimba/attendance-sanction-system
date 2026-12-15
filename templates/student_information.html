@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>Student information · Event Attendance</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css', v=static_asset_version('style.css')) }}" />
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <p class="eyebrow">Student information</p>
+      <h1>Announcements &amp; upcoming events</h1>
+      <p class="lede">Updates from the event attendance team.</p>
+    </div>
+    <nav class="topbar-actions" aria-label="Student account">
+      <a class="ghost" href="{{ url_for('login') }}">Student sign in</a>
+    </nav>
+  </header>
+
+  <main class="panel student-information-grid">
+    <section class="card">
+      <h2>Announcements</h2>
+      <div class="list">
+        {% for announcement in announcements %}
+          <article class="item">
+            <h3>{{ announcement.title }}</h3>
+            <p>{{ announcement.body }}</p>
+            <p class="meta">Posted {{ announcement.created_at }}</p>
+          </article>
+        {% else %}
+          <p class="lede">There are no announcements yet.</p>
+        {% endfor %}
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Upcoming events</h2>
+      <div class="list">
+        {% for event in events %}
+          <article class="item">
+            <h3>{{ event.title }}</h3>
+            <p class="meta">{{ event.event_date }}{% if event.location %} · {{ event.location }}{% endif %}</p>
+            {% for event_session in event.sessions %}
+              <p class="meta">
+                {{ event_session.session_name }}:
+                {{ event_session.attendance_starts_at.replace("T", " ") }} –
+                {{ event_session.attendance_cutoff_at.replace("T", " ") }}
+              </p>
+            {% endfor %}
+          </article>
+        {% else %}
+          <p class="lede">There are no upcoming events listed.</p>
+        {% endfor %}
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Your attendance records</h2>
+      <p class="lede">Sign in with your approved student account to see your attendance, check-in/check-out times, and sanction status.</p>
+      <a class="button" href="{{ url_for('login') }}">Sign in to view my records</a>
+    </section>
+  </main>
+</body>
+</html>

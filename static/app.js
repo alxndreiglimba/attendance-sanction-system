@@ -1,6 +1,5 @@
 const toast = document.getElementById("toast");
 const isAdmin = document.body.dataset.role === "admin";
-const isOfficer = document.body.dataset.role === "officer";
 const canReviewAdviserRequests = ["admin", "officer"].includes(document.body.dataset.role);
 let currentAttendanceEventId = null;
 let currentAttendanceSessionId = null;
@@ -26,14 +25,58 @@ function escapeHtml(value) {
   return element.innerHTML;
 }
 
-function escapeAttribute(value) {
-  return String(value == null ? "" : value).replace(/[&<>"']/g, (character) => ({
-    "&": "&amp;",
-    "<": "&lt;",
-    ">": "&gt;",
-    "\"": "&quot;",
-    "'": "&#39;",
-  })[character]);
+function ensureStudentInfoQrPanel() {
+  let panel = document.getElementById("student-info-qr-panel");
+  if (panel) return panel;
+
+  panel = document.createElement("section");
+  panel.id = "student-info-qr-panel";
+  panel.className = "card student-qr-panel hidden";
+  panel.setAttribute("aria-live", "polite");
+
+  const header = document.createElement("div");
+  header.className = "row-between";
+  const heading = document.createElement("div");
+  const eyebrow = document.createElement("p");
+  eyebrow.className = "eyebrow";
+  eyebrow.textContent = "Shared student information QR";
+  const title = document.createElement("h2");
+  title.id = "student-info-qr-title";
+  title.textContent = "Student information";
+  heading.append(eyebrow, title);
+
+  const actions = document.createElement("div");
+  actions.className = "actions";
+  const printButton = document.createElement("button");
+  printButton.type = "button";
+  printButton.className = "small";
+  printButton.id = "print-student-info-qr";
+  printButton.textContent = "Print QR";
+  const closeButton = document.createElement("button");
+  closeButton.type = "button";
+  closeButton.className = "ghost small";
+  closeButton.id = "close-student-info-qr";
+  closeButton.textContent = "Close";
+  actions.append(printButton, closeButton);
+  header.append(heading, actions);
+
+  const image = document.createElement("img");
+  image.id = "student-info-qr-image";
+  image.className = "student-qr-image";
+  image.alt = "QR code for the public student information page";
+  const description = document.createElement("p");
+  description.className = "lede";
+  description.textContent =
+    "Students can scan this shared code to view announcements and upcoming events. They can sign in to see their own attendance records.";
+  const recordLink = document.createElement("a");
+  recordLink.id = "student-info-qr-link";
+  recordLink.className = "ghost small";
+  recordLink.href = "/student-information";
+  recordLink.textContent = "Open student information page";
+
+  panel.append(header, image, description, recordLink);
+  document.body.append(panel);
+  return panel;
 }
 
 async function api(url, options = {}) {
@@ -171,7 +214,6 @@ async function loadStudents(eventId = document.getElementById("roster-event-sele
             <th scope="col">Institute</th>
             <th scope="col">Sex</th>
             <th scope="col">Attendance</th>
-            ${isOfficer ? "<th scope='col'>Student record</th>" : ""}
             ${isAdmin ? "<th scope='col'>Action</th>" : ""}
           </tr>
         </thead>
@@ -184,7 +226,6 @@ async function loadStudents(eventId = document.getElementById("roster-event-sele
               <td>${escapeHtml(student.institute || "-")}</td>
               <td>${escapeHtml(student.sex ? student.sex[0].toUpperCase() + student.sex.slice(1) : "-")}</td>
               <td>${student.attendance_status ? `<span class="pill ${student.attendance_status}">${escapeHtml(student.attendance_status)}</span>${student.marked_at ? `<span class="meta"><br>${escapeHtml(student.marked_at)}</span>` : ""}` : '<span class="meta">No record</span>'}</td>
-              ${isOfficer ? `<td><button type="button" class="ghost small" data-student-qr="${escapeAttribute(student.student_id)}" data-student-name="${escapeAttribute(student.full_name)}">Show QR</button></td>` : ""}
               ${isAdmin ? `<td><button type="button" class="ghost small danger" data-del-student="${student.id}" aria-label="Remove ${escapeHtml(student.full_name)}">Remove</button></td>` : ""}
             </tr>
           `).join("")}
@@ -814,24 +855,18 @@ document.body.addEventListener("click", async (event) => {
       document.getElementById("session-form-box").classList.remove("hidden");
       document.getElementById("session-form-box").scrollIntoView({ behavior: "smooth", block: "start" });
     }
-    if (target.dataset.studentQr) {
-      const studentId = target.dataset.studentQr;
-      const qrPanel = document.getElementById("student-qr-panel");
-      const recordUrl = `/student/records/${encodeURIComponent(studentId)}`;
-      document.getElementById("student-qr-title").textContent =
-        `${target.dataset.studentName} · ${studentId}`;
-      const image = document.getElementById("student-qr-image");
-      image.alt = `QR code for ${target.dataset.studentName}'s student records`;
-      image.src = `/officer/students/${encodeURIComponent(studentId)}/qr.svg`;
-      document.getElementById("student-qr-record-link").href = recordUrl;
+    if (target.dataset.studentInfoQr !== undefined) {
+      const qrPanel = ensureStudentInfoQrPanel();
+      document.getElementById("student-info-qr-image").src =
+        `/officer/student-information-qr.svg?v=${Date.now()}`;
       qrPanel.classList.remove("hidden");
       qrPanel.scrollIntoView({ behavior: "smooth", block: "center" });
     }
-    if (target.id === "close-student-qr") {
-      document.getElementById("student-qr-panel").classList.add("hidden");
-      document.getElementById("student-qr-image").removeAttribute("src");
+    if (target.id === "close-student-info-qr") {
+      document.getElementById("student-info-qr-panel").classList.add("hidden");
+      document.getElementById("student-info-qr-image").removeAttribute("src");
     }
-    if (target.id === "print-student-qr") {
+    if (target.id === "print-student-info-qr") {
       document.body.classList.add("qr-printing");
       window.print();
     }
